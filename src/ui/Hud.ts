@@ -1,6 +1,7 @@
 // Minimal DOM HUD (GAME_DESIGN §2.10): the upper 70% of the screen is never touched.
 import './hud.css';
 import type { GameEvent } from '../core/events';
+import type { QualityPreset } from '../app/save';
 import { InputViz } from './InputViz';
 
 export type ModeId = 'timeAttack' | 'flowScore' | 'endless';
@@ -37,7 +38,12 @@ const CONTROLS: { k: Cap[]; p: Cap[]; what: string; sub?: string }[] = [
   { k: ['k:E'], p: ['p:X'], what: 'bike trick', sub: '+ ←→ barspin · W tailwhip · S tabletop<br>alone x-up · on the ground: manual · on a rail: smith' },
   { k: ['k:F'], p: ['p:Y'], what: 'spin & flip', sub: '+ ←→ 360 · S backflip · W frontflip<br>alone: banner · on a rail: switch' },
 ];
-const UTILITY: [Cap, string][] = [['k:C', 'camera'], ['k:R', 'restart'], ['k:H', 'hide hud'], ['k:Tab', 'controls']];
+const UTILITY: [Cap, string][] = [['k:C', 'camera'], ['k:R', 'restart'], ['k:H', 'hide hud'], ['k:P', 'fps'], ['k:Tab', 'controls']];
+const QUALITY_LABEL: Record<QualityPreset, string> = {
+  auto: 'auto 120',
+  ultra: 'ultra 8k',
+  performance: 'performance',
+};
 
 /** The run-start strip: the eight things a new rider needs, one line. */
 const STRIP_KEYS: [Cap[], string][] = [
@@ -142,10 +148,20 @@ export class Hud {
   private title: HTMLElement;
   private results: HTMLElement;
   private loading: HTMLElement;
+  private perfEl: HTMLElement;
+  private noticeEl: HTMLElement;
+  private qualityBtn: HTMLButtonElement;
+  private fpsBtn: HTMLButtonElement;
   private modeBtns: HTMLButtonElement[] = [];
   private active: { el: HTMLElement; t: number }[] = [];
   private splitT = 0;
   private lineFade = 0;
+  // dirty-checked DOM values (zero redundant layout/text mutations at 120 Hz)
+  private lastClock = '';
+  private lastFlowW = -1;
+  private lastLineVal = -1;
+  private lastLineMult = '';
+  private lastPerf = '';
   // run-start strip
   private keysT = -1;
   private keysPinned = false;
@@ -175,6 +191,8 @@ export class Hud {
   /** Where moment callouts sit (screen fraction), set each frame from the rider's projected position. */
   readonly anchor = { x: 0.5, y: 0.72 };
   onStart: ((m: ModeId) => void) | null = null;
+  onQualityCycle: (() => void) | null = null;
+  onFpsToggle: (() => void) | null = null;
   visible = true;
 
   constructor(root: HTMLElement) {
@@ -196,12 +214,17 @@ export class Hud {
         <div class="hud-keys"></div>
         <div class="hud-inputviz"></div>
       </div>
+      <div class="hud-perf"></div>
       <div class="hud-wipe"></div>
       <div class="screen title">
         <div class="title-card">
           <h1><span>CITADEL</span><span>DOWNHILL</span></h1>
           <div class="modes"></div>
           <div class="title-hint">enter to ride · ↑ ↓ to choose</div>
+          <div class="title-prefs">
+            <button type="button" class="pref-q">graphics · auto 120</button>
+            <button type="button" class="pref-fps">fps · off</button>
+          </div>
           <div class="controls-card">
             <div class="cc-head"><span>controls</span><span class="cc-head-p">keyboard · pad</span></div>
             ${rows}
@@ -210,6 +233,7 @@ export class Hud {
         </div>
       </div>
       <div class="screen results off"><div class="results"></div></div>
+      <div class="hud-notice off"></div>
       <div class="loading">loading the mountain…</div>`;
     const q = (s: string) => root.querySelector(s) as HTMLElement;
     this.run = q('.hud-run');
@@ -231,6 +255,12 @@ export class Hud {
     this.title = q('.screen.title');
     this.results = q('.screen.results');
     this.loading = q('.loading');
+    this.perfEl = q('.hud-perf');
+    this.noticeEl = q('.hud-notice');
+    this.qualityBtn = q('.pref-q') as HTMLButtonElement;
+    this.fpsBtn = q('.pref-fps') as HTMLButtonElement;
+    this.qualityBtn.onclick = () => this.onQualityCycle?.();
+    this.fpsBtn.onclick = () => this.onFpsToggle?.();
     const modes = q('.modes');
     MODE_LABELS.forEach(([id, label], i) => {
       const b = document.createElement('button');
@@ -257,6 +287,25 @@ export class Hud {
   get selectedMode(): ModeId { return MODE_LABELS[this.selected][0]; }
 
   setLoading(text: string | null) { this.loading.style.display = text ? 'block' : 'none'; if (text) this.loading.textContent = text; }
+  setPrefs(quality: QualityPreset, showFps: boolean) {
+    this.qualityBtn.textContent = `graphics · ${QUALITY_LABEL[quality]}`;
+    this.fpsBtn.textContent = `fps · ${showFps ? 'on' : 'off'}`;
+    this.perfEl.classList.toggle('show', showFps);
+  }
+  setPerf(fps: number, renderScale: number, quality: QualityPreset, drawW?: number, drawH?: number) {
+    const res = drawW && drawH ? `${drawW}×${drawH}` : `${Math.round(renderScale * 100)}%`;
+    const txt = `${Math.round(fps)} fps · ${res} · ${QUALITY_LABEL[quality]}`;
+    if (txt !== this.lastPerf) { this.lastPerf = txt; this.perfEl.textContent = txt; }
+  }
+  showNotice(text: string | null, onReload?: () => void) {
+    this.noticeEl.classList.toggle('off', !text);
+    if (!text) return;
+    this.noticeEl.innerHTML = `<div class="notice-msg">${text}</div>${onReload ? '<button type="button" class="notice-btn">resume ride</button>' : ''}`;
+    if (onReload) {
+      const btn = this.noticeEl.querySelector('.notice-btn') as HTMLButtonElement | null;
+      if (btn) btn.onclick = onReload;
+    }
+  }
   showTitle(on: boolean) { this.title.classList.toggle('off', !on); this.run.style.opacity = on ? '0' : ''; }
   showResults(html: string | null) {
     this.results.classList.toggle('off', !html);
@@ -410,12 +459,15 @@ export class Hud {
   // ---------------------------------------------------------------- per frame
 
   update(dt: number, s: { time: number; flow: number; lineOpen: boolean; lineTotal: number; mult: number; score: number; endless: boolean; distance: number }, ride?: RideFrame) {
-    this.clock.textContent = s.endless ? `${Math.round(s.distance)} m` : fmt(s.time);
-    this.flowBar.style.width = `${Math.round(s.flow * 1.2)}px`;
+    const clk = s.endless ? `${Math.round(s.distance)} m` : fmt(s.time);
+    if (clk !== this.lastClock) { this.lastClock = clk; this.clock.textContent = clk; }
+    const fw = Math.round(s.flow * 1.2);
+    if (fw !== this.lastFlowW) { this.lastFlowW = fw; this.flowBar.style.width = `${fw}px`; }
     if (s.lineOpen) {
       this.line.classList.add('open');
-      this.lineVal.textContent = String(s.lineTotal);
-      this.lineMult.textContent = `line ×${s.mult.toFixed(1)}`;
+      if (s.lineTotal !== this.lastLineVal) { this.lastLineVal = s.lineTotal; this.lineVal.textContent = String(s.lineTotal); }
+      const lm = `line ×${s.mult.toFixed(1)}`;
+      if (lm !== this.lastLineMult) { this.lastLineMult = lm; this.lineMult.textContent = lm; }
     } else {
       this.lineFade -= dt;
       if (this.lineFade <= 0) this.line.classList.remove('open');

@@ -34,7 +34,7 @@ import { ClothSim, CAPE_CLOTH, type CapeDrive } from '../../sim/cape/ClothSim';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type N = any;
 
-const SUB = 3;
+const SUB = 4;
 
 /** Shading weights (the body colours come from config/look CAPE). */
 const SHADE = {
@@ -74,7 +74,7 @@ const SHADE = {
    * the sweep it departs from.
    */
   relief: 1.7,
-  reliefBlur: 4,
+  reliefBlur: 5,
   /** How far the brightest crests run from scarlet toward the hem's sunlit orange. */
   highlight: 0.4,
   /** Shadowed troughs lean from red-brown toward crimson (a red, never a blue). */
@@ -131,7 +131,7 @@ const rnd = (n: number) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
  * Every thread has its own thickness, dye and slubs; all of it repeats in whole cycles per tile.
  */
 function weaveTexture(nu: number, nv: number, over: (i: number, j: number) => boolean, warpW: number, weftW: number, seed: number) {
-  const S = 256;
+  const S = 512;
   const H = new Float32Array(S * S), Tn = new Float32Array(S * S);
   const thread = (k: number, s: number) => ({
     w: 1 + 0.12 * (rnd(k * 7.13 + s) * 2 - 1), tone: 1 + 0.07 * (rnd(k * 3.31 + s + 1) * 2 - 1),
@@ -197,7 +197,7 @@ function weaveTexture(nu: number, nv: number, over: (i: number, j: number) => bo
   tex.magFilter = LinearFilter;
   tex.minFilter = LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
-  tex.anisotropy = 8;
+  tex.anisotropy = 16;
   tex.needsUpdate = true;
   // the means as the texture stores them (8-bit), so a fully mipped sample shades exactly as plain cloth
   let bMean = 0, aMean = 0;

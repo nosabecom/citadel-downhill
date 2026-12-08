@@ -137,7 +137,7 @@ export function clumpTexture(): DataTexture {
   t.magFilter = LinearFilter;
   t.minFilter = LinearMipmapLinearFilter;
   t.generateMipmaps = true;
-  t.anisotropy = 8;
+  t.anisotropy = 16;
   t.needsUpdate = true;
   clumpTex = t;
   return t;

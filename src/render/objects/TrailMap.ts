@@ -45,8 +45,10 @@ export class TrailMap {
   };
   /** Sampler node source, swapped each frame. */
   readonly readNode: N;
+  private initialized = false;
+  private activeT = 0;
 
-  constructor(res = 1024) {
+  constructor(res = 512) {
     this.rts = [0, 1].map(() => {
       const rt = new RenderTarget(res, res, { type: UnsignedByteType, depthBuffer: false });
       rt.texture.magFilter = rt.texture.minFilter = LinearFilter;
@@ -143,6 +145,15 @@ export class TrailMap {
 
   update(renderer: WebGPURenderer, cx: number, cz: number, ax: number, az: number, bx: number, bz: number, power: number, dt: number) {
     const u = this.u;
+    const hasMark = power > 0.001 || u.landK.value > 0.001;
+    if (hasMark) this.activeT = MEADOW.trailRecover + 0.5;
+    if (this.initialized && !hasMark && (dt <= 0 || this.activeT <= 0)) {
+      u.prevCenter.value.copy(u.center.value);
+      u.center.value.set(cx, cz);
+      return;
+    }
+    this.initialized = true;
+    if (dt > 0 && this.activeT > 0) this.activeT = Math.max(0, this.activeT - dt);
     u.prevCenter.value.copy(u.center.value);
     u.center.value.set(cx, cz);
     u.a.value.set(ax, az);
@@ -165,5 +176,6 @@ export class TrailMap {
     this.u.land.value.set(x, z);
     this.u.landK.value = k;
     this.u.landR.value = 0.8 + 0.9 * k;
+    this.activeT = MEADOW.trailRecover + 0.5;
   }
 }

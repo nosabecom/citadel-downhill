@@ -205,19 +205,19 @@ export const WALL_MOSS = {
    * Camera window (m, along the course): only instances this close to the eye are uploaded and drawn.
    * Past it a cushion is under two pixels and the stone's damp bed carries the colour.
    */
-  window: { cushion: 340, drape: 460, tuft: 220 } as Record<'cushion' | 'drape' | 'tuft', number>,
+  window: { cushion: 340, drape: 460, tuft: 240 } as Record<'cushion' | 'drape' | 'tuft', number>,
   /** The window is re-cut after the eye has moved this far (m). */
   windowStep: 14,
   /** Beyond the window a piece's growth is kept this much further (m) before it is freed. */
   windowKeep: 160,
   /** Pieces nearer the eye than this (m) draw their colony hearts' clump lobes; beyond, the main lobes alone, widened. */
-  nearLod: 75,
+  nearLod: 78,
   /** Growing new pieces at the window's leading edge may take this long per frame (ms). */
   growBudgetMs: 3,
   /** Samples grown between budget checks. */
   growSlice: 400,
   /** Starting instance capacity per form (grown on demand). */
-  initialCap: { near: 200000, far: 300000, sprig: 16000 } as Record<'near' | 'far' | 'sprig', number>,
+  initialCap: { near: 120000, far: 180000, sprig: 12000 } as Record<'near' | 'far' | 'sprig', number>,
   /** Lobe tessellation (rings, segments): fine within `nearLod`, coarse beyond where a lobe is a few pixels. */
   lobeNear: [4, 16] as const,
   lobeFar: [3, 10] as const,
@@ -249,8 +249,8 @@ export const WALL_MOSS_LOOK = {
   translucency: 0x56801f,
   translucencyGain: 0.5,
   /** Bryophyte micro-relief: bump strength near, faded out by `bumpFade` m. */
-  bump: 0.55,
-  bumpFade: [9, 48] as const,
+  bump: 0.68,
+  bumpFade: [12, 62] as const,
   /** Aerial convergence of shaded / sunlit moss. */
   skyConverge: [0.2, 0.07] as const,
   /** Stone under and around the cover: damp, darker, a touch green (contact bed). */
@@ -285,7 +285,7 @@ export const WALL_TURF = {
  * a merlon is still ivory only where the sun lands and cobalt where it does not.
  */
 export const FORTRESS_FAR = {
-  calm: [70, 260] as const,
+  calm: [130, 340] as const,
 };
 
 /**

@@ -10,8 +10,8 @@ import {
   Mesh, MeshBasicNodeMaterial, Group, Sphere, Vector3, type WebGPURenderer,
 } from 'three/webgpu';
 import {
-  Fn, uniform, instanceIndex, cameraPosition, vec2, vec3, vec4, float, varying, mix, max, abs, smoothstep, select, length,
-  floor, fract, saturate, pow, mrt, normalize, Discard, If, dot, clamp, floatBitsToUint, uint, storage,
+  Fn, uniform, instanceIndex, cameraPosition, screenCoordinate, vec2, vec3, vec4, float, varying, mix, max, abs, smoothstep, select, length,
+  floor, fract, mod, saturate, pow, mrt, normalize, Discard, If, dot, clamp, floatBitsToUint, uint, storage,
 } from 'three/tsl';
 import { MEADOW } from '../../config/look';
 import { col } from '../tsl/palette';
@@ -34,6 +34,15 @@ type N = any;
 
 /** True where a float is NaN or +-Inf (all exponent bits set); a bit test no compiler folds away. */
 const nonFinite = (x: N): N => (floatBitsToUint(x) as N).bitAnd(uint(0x7f800000)).equal(uint(0x7f800000));
+
+/** 4x4 ordered Bayer threshold in (0, 1) for crisp MSAA-free alpha stipple on 1x tile GPUs. */
+const bayer16 = (p: N): N => {
+  const ip = floor(p);
+  const b2 = (q: N) => mod(q.x.mul(2).add(q.y.mul(3)), 4);
+  const lo = mod(ip, 2);
+  const hi = mod(floor(ip.mul(0.5)), 2);
+  return b2(lo).mul(4).add(b2(hi)).add(0.5).div(16);
+};
 
 /** Half-width (m) of the 1 m lattice the shells take from; beyond it the 4 m ring carries them. */
 const SPLIT = 106;
@@ -138,7 +147,7 @@ export class GrassShells {
   private off0 = uniform(new Vector3());
   private off1 = uniform(new Vector3());
 
-  constructor(sh: GroundShading) {
+  constructor(sh: GroundShading, msaa = 4) {
     this.group.name = 'meadow-shells';
     const built = buildLattice();
     const Nv = built.vertCount;
@@ -155,13 +164,17 @@ export class GrassShells {
     const b3 = storage(s3Attr, 'vec4', Nv);
 
     this.computeNode = this.vertexKernel(sh, bIn, b0, b1, b2, b3).compute(Nv);
-    const matInner = this.material(sh, b0, b1, b2, b3, MEADOW.shellLayers, 0, false);
-    const midLayers = Math.max(3, Math.round(MEADOW.shellLayers * 0.625)); // 5 layers on 52..106 m ring w/ matched Beer-Lambert optical depth
-    const farLayers = Math.max(2, Math.round(MEADOW.shellLayers / 2));     // 4 layers on 106..205 m outer ring
+    // Full volumetric 8/6/4 shell stacks at 4x MSAA (zero strata stepping at grazing angles);
+    // compact 3/2/2 matched-optical-depth stacks at 1x MSAA for integrated/tile GPUs.
+    const useDither = msaa < 4;
+    const nearLayers = useDither ? 3 : MEADOW.shellLayers;
+    const midLayers = useDither ? 2 : Math.max(4, Math.round(MEADOW.shellLayers * 0.75));
+    const farLayers = useDither ? 2 : Math.max(3, Math.round(MEADOW.shellLayers * 0.5));
+    const matInner = this.material(sh, b0, b1, b2, b3, nearLayers, 0, false, useDither);
     // Outer ring of the 4x4 inner tiles (min dist >= 52 m) and the 4 m outer ring (>= 106 m) are
     // strictly beyond fibreFar (40m), tuftFieldFar (26m), bedGapFar (36m), hollowFar (44m), and trail window -> zero near-detail code!
-    const matInnerFar = this.material(sh, b0, b1, b2, b3, midLayers, 0, true);
-    const matOuter = this.material(sh, b0, b1, b2, b3, farLayers, 1, true);
+    const matInnerFar = this.material(sh, b0, b1, b2, b3, midLayers, 0, true, useDither);
+    const matOuter = this.material(sh, b0, b1, b2, b3, farLayers, 1, true, useDither);
     this.mats = [matInner, matInnerFar, matOuter];
     const sharedPos = new Float32BufferAttribute(built.pos, 3);
     const shellScale = tweak('grass_shells', 1);
@@ -172,7 +185,7 @@ export class GrassShells {
       const geo = new InstancedBufferGeometry();
       geo.setAttribute('position', sharedPos);
       geo.setIndex(new Uint32BufferAttribute(t.indices, 1));
-      const layers = t.lod === 1 ? farLayers : isFarInner ? midLayers : MEADOW.shellLayers;
+      const layers = t.lod === 1 ? farLayers : isFarInner ? midLayers : nearLayers;
       geo.instanceCount = layers * shellScale;
       geo.boundingSphere = new Sphere(new Vector3(t.lcx, 0, t.lcz), t.halfW * 1.5 + 100);
       const mat = t.lod === 1 ? matOuter : isFarInner ? matInnerFar : matInner;
@@ -244,9 +257,9 @@ export class GrassShells {
     })();
   }
 
-  private material(sh: GroundShading, b0: N, b1: N, b2: N, b3: N, layerCount: number, lod: 0 | 1, farOnly: boolean) {
+  private material(sh: GroundShading, b0: N, b1: N, b2: N, b3: N, layerCount: number, lod: 0 | 1, farOnly: boolean, useDither: boolean) {
     const m = new MeshBasicNodeMaterial();
-    m.alphaToCoverage = true;
+    m.alphaToCoverage = !useDither;
     const L = layerCount;
     const S0A: N = b0.toAttribute();
     const S1A: N = b1.toAttribute();
@@ -448,11 +461,16 @@ export class GrassShells {
         alpha.assign((farOnly ? thick : mix(strand, thick, farK).mul(nearMask)).mul(giveFade).mul(grassV));
       });
       If(alpha.lessThan(0.01), () => { Discard(); });
+      if (useDither) {
+        // 16-level ordered Bayer stipple replaces 4-level MSAA alphaToCoverage on 1x tile GPUs
+        If(isFloor.not().and(alpha.lessThan(bayer16(screenCoordinate.xy))), () => { Discard(); });
+      }
 
       // ---- sun visibility FIRST so sunlit fragments skip shade and shadowed fragments skip the entire lit tree
+      const shellTaps = !farOnly && !useDither ? 2 : 1;
       const vis = float(1).toVar();
       If(p.x.greaterThan(WALL_X + 8), () => {
-        vis.assign(groundVis(sh, p, vH.add(0.02), 1));
+        vis.assign(groundVis(sh, p, vH.add(0.02), shellTaps));
       }).Else(() => {
         const ceil = sh.terrain.ceilingAt(p.xz);
         const ceilVis = smoothstep(ceil.sub(0.09), ceil.add(0.09), vH.add(0.02).add(smoothstep(lift0, lift1, dist).mul(farVisVal)));
@@ -460,7 +478,7 @@ export class GrassShells {
         const farD = smoothstep(sh.dyn.halfWidth * 0.62, sh.dyn.halfWidth * 0.74, max(abs(d.x), abs(d.y)));
         vis.assign(ceilVis);
         If(farD.lessThan(0.999).and(ceilVis.greaterThan(0.001)), () => {
-          vis.assign(mix(sh.dyn.visibilitySmooth(p, 1).mul(ceilVis), ceilVis, farD));
+          vis.assign(mix(sh.dyn.visibilitySmooth(p, shellTaps).mul(ceilVis), ceilVis, farD));
         });
       });
 

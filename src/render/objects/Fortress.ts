@@ -12,6 +12,7 @@ import type { Course } from '../../world/Course';
 import { type AssetId, type Placement, ASSET_FALLBACK, CLIFF_KIT } from '../../world/types';
 import { stoneMaterialFor, type StoneCtx, type StoneTex } from '../materials/StoneMaterial';
 import { LAYER_CASTER, LAYER_KIT } from '../tsl/sunVisibility';
+import { disposeUnusedGltfGeometries } from '../assets';
 import { WallMoss, reshapeBank, type MossItem } from './WallMoss';
 
 interface Prim {
@@ -180,8 +181,16 @@ function extractPrims(gltf: GLTF, fallbackMat: string, blocks = true): Prim[] {
   const masonry = [...stone, ...trim];
   if (masonry.length) {
     const indexed = masonry.every((s) => !!s.geo.getIndex());
-    const geos = masonry.map((s) => (indexed ? s.geo : s.geo.toNonIndexed()));
+    const geos = masonry.map((s) => {
+      if (indexed) return s.geo;
+      const ni = s.geo.toNonIndexed();
+      s.geo.dispose();
+      return ni;
+    });
     const merged = geos.length > 1 ? mergeGeometries(geos, false) : geos[0];
+    if (merged && geos.length > 1) {
+      for (const g of geos) g.dispose();
+    }
     const a = stone[0]?.t ?? trim[0].t, b = trim[0]?.t ?? a;
     out.unshift({
       geo: merged ?? geos[0], mat: 'Fortress_Stone', casts: true,
@@ -239,7 +248,7 @@ export class Fortress {
   readonly group = new Group();
   private prims = new Map<AssetId, Prim[]>();
   private meshes: InstancedMesh[] = [];
-  private chunkCache = new Map<string, { baseKey: string; cap: number; sig: string; meshes: InstancedMesh[] }>();
+  private chunkCache = new Map<string, { baseKey: string; asset: AssetId; chunk: number; cap: number; sig: string; meshes: InstancedMesh[] }>();
   /** Pool of hidden InstancedMesh chunks per baseKey so Endless recycles already-compiled WebGPU RenderObjects without NodeBuilder stalls. */
   private chunkPool = new Map<string, { cap: number; meshes: InstancedMesh[] }[]>();
   private version = -1;
@@ -273,6 +282,8 @@ export class Fortress {
         }
       }
       this.prims.set(id, prims);
+      // Source GLB geometries have been cloned & normalised into prims; release the raw copies immediately.
+      disposeUnusedGltfGeometries(g);
     }
     this.prims.set('parapet', parapetPrims());
     const masonry: Partial<Record<AssetId, BufferGeometry>> = {}, banks: Partial<Record<AssetId, BufferGeometry>> = {};
@@ -293,7 +304,10 @@ export class Fortress {
     // turf shelf with no collision. Its geometry above still seeds the moss along the contact crease.
     for (const id of Object.keys(RAMPART) as AssetId[]) {
       const prims = this.prims.get(id);
-      if (prims) this.prims.set(id, prims.filter((x) => x.mat !== 'Fortress_Moss'));
+      if (prims) {
+        for (const x of prims) if (x.mat === 'Fortress_Moss') x.geo.dispose();
+        this.prims.set(id, prims.filter((x) => x.mat !== 'Fortress_Moss'));
+      }
     }
     this.group.add(this.moss.group);
   }
@@ -458,7 +472,7 @@ export class Fortress {
         const reused = pool.splice(pickedIdx, 1)[0];
         writeChunk(reused.meshes, prims, b);
         for (const m of reused.meshes) this.meshes.push(m);
-        this.chunkCache.set(key, { baseKey: b.baseKey, cap: reused.cap, sig, meshes: reused.meshes });
+        this.chunkCache.set(key, { baseKey: b.baseKey, asset: b.asset, chunk: b.chunk, cap: reused.cap, sig, meshes: reused.meshes });
         continue;
       }
       const cap = Math.max(24, isEndless ? Math.ceil(count * 1.5) : count);
@@ -475,10 +489,27 @@ export class Fortress {
         created.push(mesh);
       }
       writeChunk(created, prims, b);
-      this.chunkCache.set(key, { baseKey: b.baseKey, cap, sig, meshes: created });
+      this.chunkCache.set(key, { baseKey: b.baseKey, asset: b.asset, chunk: b.chunk, cap, sig, meshes: created });
     }
     this.moss.sync(course, mossItems);
     void m4; void disposeChunkGeometry;
+  }
+
+  /**
+   * Distance-cull far fortress chunks on integrated/tile GPUs (e.g. Adreno X1-85) so standing at
+   * the start line doesn't submit 4+ million sub-pixel stone triangles 1.5-3.7 km down-course.
+   */
+  cullByDistance(camZ: number) {
+    for (const c of this.chunkCache.values()) {
+      const cz = (c.chunk + 0.5) * CHUNK_Z;
+      const dz = Math.abs(cz - camZ);
+      const a = c.asset;
+      const maxD = a.startsWith('cliff') ? 1600 : (a.startsWith('wall') || a.startsWith('turret')) ? 950 : 700;
+      const vis = dz <= maxD;
+      for (const m of c.meshes) {
+        if (m.count > 0) m.visible = vis;
+      }
+    }
   }
 
   get drawables() { return this.meshes.length + this.moss.drawables; }

@@ -53,10 +53,12 @@ export class Pipeline {
     /** Shortest streak worth drawing, in frame heights. */
     minFrac: uniform(0.001),
   };
-  /** Per-frame camera basis and pixel footprint for the AO/GI passes. */
+  /** Per-frame camera basis and pixel footprint for the AO/GI and CAS passes. */
   private gu = {
     res: uniform(new Vector2(1, 1)),
     halfRes: uniform(new Vector2(1, 1)),
+    /** Drawing buffer height / 1080 so screen-space AO radii preserve exact world depth at 4K/8K. */
+    resScale: uniform(1),
     camRight: uniform(new Vector3(1, 0, 0)),
     camUp: uniform(new Vector3(0, 1, 0)),
     /** Scene camera height (world y), for the haze transmittance; a post quad's cameraPosition is its own. */
@@ -77,12 +79,13 @@ export class Pipeline {
   private readonly timing = tweak('giTiming', 0) > 0.5;
   private resolving = false;
 
-  constructor(renderer: WebGPURenderer, scene: Scene, camera: Camera) {
+  constructor(renderer: WebGPURenderer, scene: Scene, camera: Camera, msaa = Math.round(tweak('msaa', POST.msaa))) {
     const u = this.u;
     this.renderer = renderer;
     this.camera = camera;
     this.giOn = tweak('gi', GI.enabled) > 0.5;
-    const scenePass = pass(scene, camera, { samples: POST.msaa });
+    const samples = msaa >= 4 ? 4 : 1;
+    const scenePass = pass(scene, camera, { samples });
     const rel = positionWorld.sub(cameraPosition);
     // The AO/GI normal is the triangle's own facet normal, from the screen derivatives of the
     // fragment's position at full float precision: no normal map, no smoothing across a bumpy
@@ -99,29 +102,59 @@ export class Pipeline {
     // a world normal needs no more than 8 bits a channel; half the bandwidth of the half-float default
     if (this.giOn) scenePass.getTexture('nrm').type = UnsignedByteType;
 
-    const blurred = this.speedBlur(colorTex, gbufTex);
+    const blurred = this.speedBlur(colorTex, gbufTex, samples >= 4);
+    const sharpen = Math.max(0, Math.min(1, tweak('sharpen', POST.sharpen)));
 
     let lit: N = blurred;
+    let litIsTex = false;
     if (this.giOn) {
       // one full-resolution texture feeds both the bloom and the display pass, so the blur and the
       // AO/GI composite run once per pixel instead of once for each reader
-      lit = rtt(this.giComposite(blurred, colorTex, gbufTex, scenePass.getTextureNode('nrm')));
+      lit = rtt(this.giComposite(blurred, colorTex, gbufTex, scenePass.getTextureNode('nrm'), samples >= 4));
+      litIsTex = true;
+    } else if (sharpen > 0.001) {
+      lit = rtt(blurred);
+      litIsTex = true;
     }
 
     const bloomPass = bloom(lit, POST.bloomStrength, POST.bloomRadius, POST.bloomThreshold);
-    const litRGB: N = this.giOn ? lit.sample(screenUV).rgb : (lit as N).rgb;
-    const hdr = litRGB.add((bloomPass as N).rgb.mul(u.bloomOn));
+    const gu = this.gu;
 
     const display = Fn(() => {
-      const c: N = max(hdr, vec3(0, 0, 0));
-      const s: N = (sRGBTransferOETF(vec4(c, 1)) as N).rgb.toVar();
+      const fc: N = floor(screenCoordinate.xy);
+      const baseRGB: N = litIsTex ? lit.load(ivec2(fc)).rgb : (lit as N).rgb;
+      const c: N = max(baseRGB, vec3(0, 0, 0)).toVar();
+      // AMD FidelityFX CAS (Contrast-Adaptive Sharpening) in perceptual sqrt-linear space:
+      // sharpens medium-contrast foliage, stone chisel relief, cape weave & mountain strata,
+      // clamped strictly to local [min, max] so high-contrast silhouettes have ZERO ringing/halos.
+      if (sharpen > 0.001 && litIsTex) {
+        const g: N = gbufTex.load(ivec2(fc));
+        If(cover(g.w).greaterThanEqual(GEO_MIN), () => {
+          const maxP: N = gu.res.sub(1);
+          const e: N = sqrt(c);
+          const b: N = sqrt(max(lit.load(ivec2(clamp(fc.add(vec2(0, -1)), vec2(0, 0), maxP))).rgb, vec3(0, 0, 0)));
+          const d: N = sqrt(max(lit.load(ivec2(clamp(fc.add(vec2(-1, 0)), vec2(0, 0), maxP))).rgb, vec3(0, 0, 0)));
+          const f: N = sqrt(max(lit.load(ivec2(clamp(fc.add(vec2(1, 0)), vec2(0, 0), maxP))).rgb, vec3(0, 0, 0)));
+          const h: N = sqrt(max(lit.load(ivec2(clamp(fc.add(vec2(0, 1)), vec2(0, 0), maxP))).rgb, vec3(0, 0, 0)));
+          const mnC: N = min(min(min(d, e), min(f, b)), h);
+          const mxC: N = max(max(max(d, e), max(f, b)), h);
+          const lB: N = luminance(b), lD: N = luminance(d), lE: N = luminance(e), lF: N = luminance(f), lH: N = luminance(h);
+          const mnL: N = min(min(min(lD, lE), min(lF, lB)), lH);
+          const mxL: N = max(max(max(lD, lE), max(lF, lB)), lH);
+          const amp: N = sqrt(clamp(min(mnL, max(float(1.25).sub(mxL), 0)).div(max(mxL, 1e-4)), 0, 1));
+          const w: N = amp.mul(float(-0.175 * sharpen));
+          const sharp: N = clamp(e.add(b.add(d).add(f).add(h).mul(w)).div(float(1).add(w.mul(4))), mnC, mxC);
+          c.assign(sharp.mul(sharp));
+        });
+      }
+      const hdr: N = max(c.add((bloomPass as N).rgb.mul(u.bloomOn)), vec3(0, 0, 0));
+      const s: N = (sRGBTransferOETF(vec4(hdr, 1)) as N).rgb.toVar();
       // soft knee: identity below 0.90, 0.90 + 0.10*tanh((s-0.90)/0.10) above
       const x = s.sub(POST.kneeStart).div(1 - POST.kneeStart).max(0);
       const e = exp(x.mul(-2));
       const th = float(1).sub(e).div(float(1).add(e));
       const knee = th.mul(1 - POST.kneeStart).add(POST.kneeStart);
       const outc = select(s.greaterThan(vec3(POST.kneeStart, POST.kneeStart, POST.kneeStart)), knee, s);
-      const fc = screenCoordinate.xy;
       const g = ign(fc.add(vec2(u.frame.mul(5.588238), u.frame.mul(3.7)))).sub(0.5).mul(POST.grain * 2);
       const d1 = ign(fc.add(vec2(17.3, 41.1)).add(u.frame.mul(1.618)));
       const d2 = ign(fc.add(vec2(91.7, 7.9)).sub(u.frame.mul(2.414)));
@@ -149,11 +182,11 @@ export class Pipeline {
    * are a taps^2 box along the streak, dense enough to need no noise: nothing in it changes from
    * frame to frame but the picture.
    */
-  private speedBlur(colorTex: N, gbufTex: N): N {
+  private speedBlur(colorTex: N, gbufTex: N, highFidelity: boolean): N {
     const u = this.u, mb = this.mb;
     const P = (k: string, v: number) => tweak('mb_' + k, v);
     if (tweak('mb', MOTION_BLUR.enabled) < 0.5) return colorTex.sample(screenUV);
-    const TAPS = Math.max(2, Math.round(P('taps', MOTION_BLUR.taps)));
+    const TAPS = Math.max(2, Math.round(P('taps', highFidelity ? MOTION_BLUR.taps : Math.min(6, MOTION_BLUR.taps))));
     const maxFrac = P('maxFrac', MOTION_BLUR.maxFrac);
     const riderIn = P('riderInner', MOTION_BLUR.riderInner), riderOut = P('riderOuter', MOTION_BLUR.riderOuter);
     const periIn = P('periInner', MOTION_BLUR.periInner), periOut = P('periOuter', MOTION_BLUR.periOuter);
@@ -262,11 +295,11 @@ export class Pipeline {
    * Normals are facet normals from the scene pass (constructor), and partially covered silhouette
    * texels (whose MSAA-resolved position floats between surface and sky) never act as occluders.
    */
-  private giComposite(colorIn: N, colorTex: N, gbufTex: N, nrmTex: N): N {
+  private giComposite(colorIn: N, colorTex: N, gbufTex: N, nrmTex: N, highFidelity: boolean): N {
     const gu = this.gu;
     const P = (k: string, v: number) => tweak('gi_' + k, v);
-    const S = Math.max(1, Math.round(P('slices', GI.slices)));
-    const STEPS = Math.max(1, Math.round(P('steps', GI.steps)));
+    const S = Math.max(1, Math.round(P('slices', highFidelity ? GI.slices : Math.min(2, GI.slices))));
+    const STEPS = Math.max(1, Math.round(P('steps', highFidelity ? GI.steps : Math.min(6, GI.steps))));
     const radiusFrac = P('radiusFrac', GI.radiusFrac), radiusMin = P('radiusMin', GI.radiusMin), radiusMax = P('radiusMax', GI.radiusMax);
     const pxMin = P('pxMin', GI.pxMin), pxMax = P('pxMax', GI.pxMax), pxStep = P('pxStepMin', GI.pxStepMin);
     const bias = P('horizonBias', GI.horizonBias);
@@ -309,7 +342,7 @@ export class Pipeline {
         const V: N = Pc.negate().div(d).toVar();
         const gc: N = turf(g.w).toVar();
         const Nc: N = normalAt(fp, Pc, gc).toVar();
-        const rpx: N = clamp(clamp(d.mul(radiusFrac), radiusMin, radiusMax).div(d.mul(gu.pxAngle)), pxMin, pxMax).toVar();
+        const rpx: N = clamp(clamp(d.mul(radiusFrac), radiusMin, radiusMax).div(d.mul(gu.pxAngle)), gu.resScale.mul(pxMin), gu.resScale.mul(pxMax)).toVar();
         const invR: N = float(1).div(rpx.mul(d).mul(gu.pxAngle)).toVar();
         // slice rotation and step offset: two decorrelated orderings of the same 4x4 tile
         const k: N = bayer4(hp).toVar();
@@ -338,7 +371,7 @@ export class Pipeline {
             const t: N = float(i).add(n2).div(STEPS);
             // quadratic spacing, but never closer than pxStep per step: half-float positions are
             // quantised to most of a pixel, so a sample one pixel away would read a flat wall as bumpy
-            const dpx: N = max(t.mul(t).mul(rpx), float(i).add(n2).add(0.5).mul(pxStep));
+            const dpx: N = max(t.mul(t).mul(rpx), float(i).add(n2).add(0.5).mul(gu.resScale.mul(pxStep)));
             for (const sgn of [1, -1]) {
               const h: N = sgn > 0 ? hx : hy;
               const sp: N = vec2(fp).add(0.5).add(pxDir.mul(dpx.mul(sgn)));
@@ -419,13 +452,12 @@ export class Pipeline {
     })();
     const rawTex: N = (rtt as N)(raw, null, null, { resolutionScale: 0.5 });
 
-    // --- 2. denoise (half res) -----------------------------------------------------------------
-    // 5x5, separable [.5 1 1 1 .5] spatial weights: every residue of the 4x4 noise tile is summed
-    // with the same total weight, so the per-pixel rotation integrates out completely on a plane.
-    const TAPS: [number, number, number][] = [];
-    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) TAPS.push([dx, dy, (Math.abs(dx) === 2 ? 0.5 : 1) * (Math.abs(dy) === 2 ? 0.5 : 1)]);
-    const wsAll = TAPS.reduce((a, t) => a + t[2], 0);
-    const den = Fn(() => {
+    // --- 2. separable bilateral denoise (half res, 5-tap H + 5-tap V = 20 loads vs 50 for 2D 5x5)
+    // [.5 1 1 1 .5] weights sum every residue of the 4x4 noise tile with equal total weight, so
+    // the per-pixel rotation integrates out completely on a plane while running 2.5x faster.
+    const TAPS_1D: readonly [number, number][] = [[-2, 0.5], [-1, 1], [0, 1], [1, 1], [2, 0.5]];
+    const ws1D = 4.0;
+    const makeDenoise1D = (srcTex: N, horiz: boolean) => Fn(() => {
       const hp: N = floor(screenCoordinate.xy);
       const fp: N = ivec2(hp.mul(2));
       const g: N = gbufTex.load(fp);
@@ -442,15 +474,16 @@ export class Pipeline {
         // the plain (spatial x coverage) average, for texels whose plane none of their neighbours share
         const accP: N = vec4(0).toVar();
         const wsumP: N = float(0).toVar();
-        for (const [dx, dy, ws] of TAPS) {
-          const q: N = clamp(hp.add(vec2(dx, dy)), vec2(0, 0), gu.halfRes.sub(1));
+        for (const [off, ws] of TAPS_1D) {
+          const stepVec = horiz ? vec2(off, 0) : vec2(0, off);
+          const q: N = clamp(hp.add(stepVec), vec2(0, 0), gu.halfRes.sub(1));
           const gq: N = gbufTex.load(ivec2(q.mul(2)));
           // turf and stone are filtered apart: at a wall or cliff foot they lie inside each other's
           // plane tolerance, and their values mean different things downstream
           const sw: N = solidW(gq.w).mul(ws).mul(mix(float(1), float(classLeak), abs(gcD.sub(turf(gq.w)))));
           const pd: N = dot(Nc, gq.xyz.sub(Pc)).div(tol);
           const w: N = sw.mul(exp(pd.mul(pd).negate()));
-          const v: N = rawTex.load(ivec2(q));
+          const v: N = srcTex.load(ivec2(q));
           accP.addAssign(v.mul(sw));
           wsumP.addAssign(sw);
           acc.addAssign(v.mul(w));
@@ -459,14 +492,15 @@ export class Pipeline {
         // A texel on a silhouette holds an MSAA-blended position floating between two surfaces and
         // sees both as occluders; with few neighbours on its plane it eases (never switches) over to
         // its neighbours' plain average.
-        const agree: N = smoothstep(0.15, 0.4, wsum.div(wsAll));
+        const agree: N = smoothstep(0.15, 0.4, wsum.div(ws1D));
         const vB: N = acc.div(max(wsum, 1e-4));
         const vP: N = select(wsumP.greaterThan(1e-3), accP.div(max(wsumP, 1e-4)), vB);
         out.assign(mix(vP, vB, agree));
       });
       return out;
     })();
-    const denTex: N = (rtt as N)(den, null, null, { resolutionScale: 0.5 });
+    const denHTex: N = (rtt as N)(makeDenoise1D(rawTex, true), null, null, { resolutionScale: 0.5 });
+    const denTex: N = (rtt as N)(makeDenoise1D(denHTex, false), null, null, { resolutionScale: 0.5 });
 
     // --- 3. upsample + composite (full res) ----------------------------------------------------
     const aoStrength = P('aoStrength', GI.aoStrength), aoPower = P('aoPower', GI.aoPower), aoMin = P('aoMin', GI.aoMin);
@@ -570,6 +604,10 @@ export class Pipeline {
   render() {
     this.u.frame.value = (this.u.frame.value + 1) % 4096;
     this.updateBlur();
+    const size = this.renderer.getDrawingBufferSize(this.size);
+    this.gu.res.value.set(size.x, size.y);
+    this.gu.halfRes.value.set(Math.floor(size.x * 0.5), Math.floor(size.y * 0.5));
+    this.gu.resScale.value = Math.max(0.5, size.y / 1080);
     if (this.giOn) {
       const cam = this.camera as PerspectiveCamera;
       cam.updateMatrixWorld();
@@ -577,9 +615,6 @@ export class Pipeline {
       this.gu.camRight.value.set(e[0], e[1], e[2]).normalize();
       this.gu.camUp.value.set(e[4], e[5], e[6]).normalize();
       this.gu.camY.value = e[13];
-      const size = this.renderer.getDrawingBufferSize(this.size);
-      this.gu.res.value.set(size.x, size.y);
-      this.gu.halfRes.value.set(Math.floor(size.x * 0.5), Math.floor(size.y * 0.5));
       this.gu.pxAngle.value = (2 * Math.tan(((cam.fov ?? 50) * Math.PI) / 360)) / Math.max(1, size.y);
     }
     this.rp.render();

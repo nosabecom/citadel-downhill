@@ -134,14 +134,20 @@ export class TerrainGPU {
     return h.add(beyond.mul(0.035));
   };
 
-  /** Smooth terrain normal from central differences (lighting "the field, not the blade"). */
+  /** Smooth terrain normal from 4 direct grid texel fetches (4x fewer loads than 4x heightAt). */
   normalAt = (xz: N): N => {
-    const e = float(1.0);
-    const hl = this.heightAt(xz.sub(vec2(e, 0)));
-    const hr = this.heightAt(xz.add(vec2(e, 0)));
-    const hd = this.heightAt(xz.sub(vec2(0, e)));
-    const hu = this.heightAt(xz.add(vec2(0, e)));
-    return normalize(vec3(hl.sub(hr), e.mul(2), hd.sub(hu)));
+    const u = this.u;
+    const { fc, fr } = this.coords(xz);
+    const c = floor(fc.add(0.5)), r = floor(fr.add(0.5));
+    const cL = max(c.sub(1), 0), cR = min(c.add(1), u.nx.sub(1));
+    const rU = max(r.sub(1), u.rowLo), rD = min(r.add(1), u.rowHi.sub(1));
+    const hl = this.load(this.heightTex, cL, r);
+    const hr = this.load(this.heightTex, cR, r);
+    const hd = this.load(this.heightTex, c, rD);
+    const hu = this.load(this.heightTex, c, rU);
+    const dx = select(xz.x.lessThan(u.x0), float(-0.035), hl.sub(hr).div(max(cR.sub(cL), 1).mul(u.cell)));
+    const dz = hd.sub(hu).div(max(rD.sub(rU), 1).mul(u.cell));
+    return normalize(vec3(dx, float(1), dz));
   };
 
   /** Sun ceiling (bilinear). */

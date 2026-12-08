@@ -99,8 +99,8 @@ export const CITADEL = {
   mistDist: [420, 1300] as const,
   mistMax: 0.88,
   /** How much of the embedded Pass 5 ashlar / ribbed-dome maps shows: relief scale and tonal grain. */
-  mapRelief: 0.5,
-  mapGrain: 0.3,
+  mapRelief: 0.72,
+  mapGrain: 0.36,
 };
 
 export const FORTRESS = {
@@ -725,12 +725,12 @@ export const MEADOW = {
    * how far ahead of the camera its centre sits, m), thinning smoothly into the mid sward.
    */
   heroBlades: 5,
-  heroCount: 150_000,
+  heroCount: 190_000,
   heroPatch: 20,
   heroAhead: 6,
-  /** Mid sward: tufts of `tuftBlades` three-segment leaves. */
+  /** Mid sward: tufts of `tuftBlades` four-segment leaves. */
   tuftBlades: 4,
-  bladeCount: 290_000,
+  bladeCount: 340_000,
   bladePatch: 66,
   bladeAhead: 24,
   /** The mid sward hands off to the shells between these camera distances (m). */
@@ -770,7 +770,7 @@ export const MEADOW = {
   /** How far a ridge leaf bends, in one (of a near tuft's bend), and its half-width (m). */
   ridgeBend: 0.8,
   ridgeW: [0.07, 0.13] as const,
-  tuftCount: 700_000,
+  tuftCount: 800_000,
   /** Far strokes are gone between these camera distances (m). */
   farFade: [50, 105] as const,
   tuftPatch: 170,
@@ -887,34 +887,33 @@ export const HUD_COLORS = {
 };
 
 export const SHADOW = {
-  dynamicSize: 2048,
+  dynamicSize: 4096,
   dynamicWidth: 72,
   dynamicDepth: 300,
   citadelSize: 4096,
   /** Penumbra radius on the light plane (m): the dynamic map near the rider, the static Citadel bake. */
-  penumbra: 0.085,
+  penumbra: 0.08,
   /** Vogel-disk PCF taps: surfaces, and the (far more numerous, far thinner) grass blade fragments. */
-  taps: 9,
+  taps: 12,
   /** Grass uses a fixed disk of bilinear taps (no per-pixel rotation): a smooth, noise-free edge. */
   groundTaps: 5,
-  bladeTaps: 4,
-  citadelPenumbra: 0.5,
+  bladeTaps: 3,
+  citadelPenumbra: 0.45,
   /** Grass shadow tone blend distance (dynamic -> ceiling). */
   blendStart: 40,
   blendEnd: 48,
-  normalBias: 0.06,
-  depthBias: 0.05,
+  normalBias: 0.036,
+  depthBias: 0.03,
   /**
    * The wide fortress map: a strip of the rampart `wideWidth` m long on the light plane and
-   * `wideHeight` up the sun's slope (the wall is a line, so the strip is twice as fine that way:
-   * 23 cm x 12 cm a texel, about 23 cm square on a level face under this sun). It is fitted to the
+   * `wideHeight` up the sun's slope (at 4096 px: 13.7 cm x 6.8 cm a texel). It is fitted to the
    * wall `wideAhead` m down-course of the camera and redrawn only after `wideStep` m of travel.
    */
-  wideSize: 2048,
-  wideWidth: 480,
-  wideHeight: 240,
-  wideDepth: 650,
-  wideAhead: 190,
+  wideSize: 4096,
+  wideWidth: 560,
+  wideHeight: 280,
+  wideDepth: 680,
+  wideAhead: 220,
   wideStep: 40,
   /** Border fade of the map itself, as |uv - 0.5|: a safety net behind the camera-distance fade. */
   wideEdge: [0.44, 0.5] as const,
@@ -923,20 +922,22 @@ export const SHADOW = {
    * `wideFade[1]`. Both sit inside what the strip still covers when a refit is due, so the refit
    * never shows; past it the far rampart is lit by its form alone, as it always was.
    */
-  wideFade: [330, 372] as const,
-  wideTaps: 5,
-  widePenumbra: 0.32,
+  wideFade: [400, 455] as const,
+  wideTaps: 6,
+  widePenumbra: 0.28,
   /** Receiver offsets in texels (the texel is `wideWidth / wideSize`). */
-  wideNormalBias: 1.2,
+  wideNormalBias: 1.25,
   wideDepthBias: 1.5,
 };
 
 export const POST = {
   kneeStart: 0.9,
-  grain: 0.012,
-  bloomThreshold: 1.02,
-  bloomStrength: 0.18,
-  bloomRadius: 0.35,
+  grain: 0.006,
+  /** Contrast-Adaptive Sharpening (AMD FidelityFX CAS) strength in the display pass (0 = off, 1 = max). */
+  sharpen: 0.42,
+  bloomThreshold: 1.0,
+  bloomStrength: 0.2,
+  bloomRadius: 0.32,
   blurSpeedLo: 15,
   blurSpeedHi: 34,
   blurMaxFrac: 0.05,

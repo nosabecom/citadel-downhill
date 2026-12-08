@@ -28,6 +28,7 @@ const L1_EXTENT = 608;   // 0.59375 m/texel -> covers [-304m, +304m] around came
 const LT_EXTENT = 56;    // 0.05469 m/texel -> covers [-28m, +28m] (2x Nyquist for 0.11m tuftField < 26m!)
 const LH_EXTENT = 96;    // 0.09375 m/texel -> covers [-48m, +48m] (100% of hollowAt < 44m!)
 const L0_VALID = 72;     // 8m safety margin inside L0 half-extent so bilinear taps never cross seam
+const L1_VALID = 288;    // 16m safety margin inside L1 half-extent (304m) for Terrain.ts cache lookups
 
 function makeStorageTex(): StorageTexture {
   const t = new StorageTexture(SIZE, SIZE);
@@ -167,6 +168,7 @@ export class MeadowCache {
   private readonly lt: ClipLevel & { tex: StorageTexture };
   private readonly lh: ClipLevel & { tex: StorageTexture };
   private readonly uCenter0 = uniform(new Vector2(0, 0));
+  private readonly uCenter1 = uniform(new Vector2(0, 0));
 
   constructor() {
     this.l0 = createMainLevel(L0_EXTENT);
@@ -182,6 +184,7 @@ export class MeadowCache {
     this.updateLevel(renderer, this.lt, cam);
     this.updateLevel(renderer, this.lh, cam);
     (this.uCenter0.value as Vector2).set(this.l0.ox * this.l0.texel, this.l0.oz * this.l0.texel);
+    (this.uCenter1.value as Vector2).set(this.l1.ox * this.l1.texel, this.l1.oz * this.l1.texel);
   }
 
   private updateLevel(renderer: WebGPURenderer, lv: ClipLevel, cam: Vector3) {
@@ -242,6 +245,12 @@ export class MeadowCache {
   sampleTuft = (xz: N): N => texture(this.lt.tex, xz.div(LT_EXTENT)).level(float(0));
   /** vec4(hollowRaw, hollowRagRaw, 0, 1) at 9.4cm/texel for dist < 44m */
   sampleHollow = (xz: N): N => texture(this.lh.tex, xz.div(LH_EXTENT)).level(float(0));
+
+  /** True when world XZ lies safely inside the L1 clipmap (within ~288 m of camera). */
+  inRange = (xz: N): N => {
+    const d1 = xz.sub(this.uCenter1);
+    return max(abs(d1.x), abs(d1.y)).lessThan(L1_VALID);
+  };
 
   /** Direct L0 fetch for layers guaranteed inside 72m of camera (e.g. hero/blade). */
   sampleA0 = (xz: N): N => texture(this.l0.texA, xz.div(L0_EXTENT)).level(float(0));

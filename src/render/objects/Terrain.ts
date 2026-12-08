@@ -1,6 +1,6 @@
-// Terrain surface: three camera-snapped grids displaced on the GPU from the world height array.
-// The near grid matches the sim's triangulation exactly. Carries the look alone beyond 180 m.
-import { BufferGeometry, Float32BufferAttribute, Uint32BufferAttribute, Mesh, MeshBasicNodeMaterial, Group, Vector3, Vector4 } from 'three/webgpu';
+// Terrain surface: camera-snapped frustum-culled tiled grids displaced on the GPU from the world
+// height array. The near grid matches the sim's triangulation exactly. Carries the look alone beyond 180 m.
+import { BufferGeometry, Float32BufferAttribute, Uint32BufferAttribute, Mesh, MeshBasicNodeMaterial, Group, Sphere, Vector3, Vector4 } from 'three/webgpu';
 import {
   Fn, uniform, positionLocal, positionWorld, cameraPosition, vec2, vec3, vec4, float, normalize, varying, mix, max, abs, smoothstep, Discard, If,
   mrt, saturate, dot, select, length, floor, step, exp, sin,
@@ -10,12 +10,14 @@ import { col } from '../tsl/palette';
 import type { TerrainGPU } from '../tsl/terrainSample';
 import { type SunMap, sunDirNode } from '../tsl/sunVisibility';
 import {
-  fieldShadow, meadowTone, groundDiffuse, canopyColor, fieldLight, bladeCover, WIND_DIR, riderContact, clumpAt, domeLight, windBand, flowerDrift, grazeOf, farGold, palePatch, driftPatch, driftColor, skim, farStroke, farMass, farBloom, swardGrain, meadowFrame,
+  fieldShadow, meadowTone, groundDiffuse, canopyColor, fieldLight, bladeCover, WIND_DIR, riderContact, clumpAt, clumpFromWarp, clumpWarpRaw,
+  domeLight, windBand, flowerDrift, grazeOf, farGold, palePatch, driftPatch, driftPatchFromCache, driftColor, skim, farStroke, farMass,
+  farMassFactorFromRaw, farBloom, farBloomFromBase, swardGrain, swardGrainFromParts, meadowFrame,
 } from '../tsl/wind';
 import { applyWorldAerial, hazeTransmit, hazeColor, endlessVeil } from '../tsl/aerial';
 import { skyColorClamped, farMeadowColor } from '../tsl/skyColor';
 import { stepAA } from '../tsl/ramp';
-import { vnoise2, hash21 } from '../tsl/noise';
+import { vnoise2 } from '../tsl/noise';
 import { WALL_X } from '../../world/types';
 import { tweak } from '../../debug/tweak';
 import { TRAIL_SIZE, type TrailMap } from './TrailMap';
@@ -24,29 +26,56 @@ import type { MeadowCache } from './MeadowCache';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type N = any;
 
-function gridGeometry(cells: number, spacing: number) {
+interface TerrainTileSpec {
+  indices: Uint32Array;
+  lcx: number;
+  lcz: number;
+  halfW: number;
+}
+
+function buildTiledGrid(cells: number, spacing: number, inner: number, tilesPerAxis: number) {
   const n = cells + 1;
   const pos = new Float32Array(n * n * 3);
-  for (let j = 0; j < n; j++)
+  for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
       const k = (j * n + i) * 3;
       pos[k] = (i - cells / 2) * spacing;
       pos[k + 1] = 0;
       pos[k + 2] = (cells / 2 - j) * spacing; // row j runs toward -Z
     }
-  const idx = new Uint32Array(cells * cells * 6);
-  let o = 0;
-  for (let j = 0; j < cells; j++)
-    for (let i = 0; i < cells; i++) {
-      const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
-      // split along (c,r)->(c+1,r+1) to match Heightfield
-      idx[o++] = a; idx[o++] = b; idx[o++] = d;
-      idx[o++] = a; idx[o++] = d; idx[o++] = c;
+  }
+  // Skip cells strictly inside the inner LOD's hole (with 3-cell snap slack so seams never crack)
+  const holeCut = inner > 0 ? inner - spacing * 3 : -1;
+  const perTile = cells / tilesPerAxis;
+  const tiles: TerrainTileSpec[] = [];
+  for (let tj = 0; tj < tilesPerAxis; tj++) {
+    for (let ti = 0; ti < tilesPerAxis; ti++) {
+      const i0 = ti * perTile, i1 = i0 + perTile;
+      const j0 = tj * perTile, j1 = j0 + perTile;
+      const idx: number[] = [];
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let j = j0; j < j1; j++) {
+        for (let i = i0; i < i1; i++) {
+          const cx = (i + 0.5 - cells / 2) * spacing;
+          const cz = (cells / 2 - j - 0.5) * spacing;
+          if (holeCut > 0 && Math.max(Math.abs(cx), Math.abs(cz)) < holeCut) continue;
+          const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
+          // split along (c,r)->(c+1,r+1) to match Heightfield
+          idx.push(a, b, d, a, d, c);
+          const xL = (i - cells / 2) * spacing, xR = xL + spacing;
+          const zT = (cells / 2 - j) * spacing, zB = zT - spacing;
+          if (xL < minX) minX = xL; if (xR > maxX) maxX = xR;
+          if (zB < minZ) minZ = zB; if (zT > maxZ) maxZ = zT;
+        }
+      }
+      if (idx.length > 0) {
+        const lcx = (minX + maxX) * 0.5, lcz = (minZ + maxZ) * 0.5;
+        const halfW = Math.max(maxX - lcx, maxZ - lcz);
+        tiles.push({ indices: new Uint32Array(idx), lcx, lcz, halfW });
+      }
     }
-  const g = new BufferGeometry();
-  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
-  g.setIndex(new Uint32BufferAttribute(idx, 1));
-  return g;
+  }
+  return { pos, tiles };
 }
 
 export interface GroundShading {
@@ -117,27 +146,44 @@ export const groundContact = (sh: GroundShading, xz: N): N => {
 };
 
 
+interface TerrainLod {
+  spacing: number;
+  offset: ReturnType<typeof uniform>;
+  mat: MeshBasicNodeMaterial;
+  tiles: { mesh: Mesh; geo: BufferGeometry; lcx: number; lcz: number; halfW: number }[];
+}
+
 export class Terrain {
   readonly group = new Group();
-  private lods: { mesh: Mesh; spacing: number; offset: ReturnType<typeof uniform> }[] = [];
+  private lods: TerrainLod[] = [];
 
   constructor(sh: GroundShading) {
     const specs = [
-      { cells: 224, spacing: 1, inner: 0 },
-      { cells: 192, spacing: 4, inner: 224 / 2 - 2 },
-      { cells: 192, spacing: 16, inner: (192 * 4) / 2 - 8 },
-      { cells: 160, spacing: 64, inner: (192 * 16) / 2 - 32 },
+      { cells: 224, spacing: 1, inner: 0, grid: 4 },
+      { cells: 192, spacing: 4, inner: 224 / 2 - 2, grid: 4 },
+      { cells: 192, spacing: 16, inner: (192 * 4) / 2 - 8, grid: 2 },
+      { cells: 160, spacing: 64, inner: (192 * 16) / 2 - 32, grid: 2 },
     ];
     let prevOffset: N = null;
     for (const s of specs) {
       const offset = uniform(new Vector3());
-      const geo = gridGeometry(s.cells, s.spacing);
+      const built = buildTiledGrid(s.cells, s.spacing, s.inner, s.grid);
+      const sharedPos = new Float32BufferAttribute(built.pos, 3);
       const mat = this.makeMaterial(sh, offset, s.inner, prevOffset, s.spacing);
-      const mesh = new Mesh(geo, mat);
-      mesh.frustumCulled = false;
-      mesh.name = `terrain-lod${s.spacing}`;
-      this.group.add(mesh);
-      this.lods.push({ mesh, spacing: s.spacing, offset });
+      const tiles: TerrainLod['tiles'] = [];
+      for (let i = 0; i < built.tiles.length; i++) {
+        const t = built.tiles[i];
+        const geo = new BufferGeometry();
+        geo.setAttribute('position', sharedPos);
+        geo.setIndex(new Uint32BufferAttribute(t.indices, 1));
+        geo.boundingSphere = new Sphere(new Vector3(t.lcx, 0, t.lcz), t.halfW * 1.5 + 300);
+        const mesh = new Mesh(geo, mat);
+        mesh.frustumCulled = true;
+        mesh.name = `terrain-lod${s.spacing}-t${i}`;
+        this.group.add(mesh);
+        tiles.push({ mesh, geo, lcx: t.lcx, lcz: t.lcz, halfW: t.halfW });
+      }
+      this.lods.push({ spacing: s.spacing, offset, mat, tiles });
       prevOffset = offset;
     }
   }
@@ -145,6 +191,7 @@ export class Terrain {
   private makeMaterial(sh: GroundShading, offset: N, inner: number, innerOffset: N, spacing: number) {
     const m = new MeshBasicNodeMaterial();
     const T = sh.terrain;
+    const cache = inner < 300 ? sh.cache : undefined;
     let wxz: N = positionLocal.xz.add(offset.xz);
     if (spacing > 1) {
       // The retaining wall is a 12.7 m step that lives inside the wall body. A coarse grid cannot
@@ -182,57 +229,137 @@ export class Terrain {
       // between stands at the same 1 m and 3 m scales the blades clump at. Each scale fades out
       // before it would drop under a pixel.
       const airK = float(1).sub(smoothstep(MEADOW.paintFade[0], MEADOW.paintFade[1], dist));
-      const clump = clumpAt(p.xz);
+      const inCache = cache ? cache.inRange(p.xz).toVar() : float(0).greaterThan(1);
+      const cacheC = vec4(0).toVar();
+      const rawWarp = vec2(0).toVar();
+      if (cache) {
+        If(inCache, () => {
+          const cC = cache.sampleC(p.xz);
+          cacheC.assign(cC);
+          rawWarp.assign(cC.zw);
+        }).Else(() => {
+          rawWarp.assign(clumpWarpRaw(p.xz));
+        });
+      }
+      // Keep clumpFromWarp in outer uniform control flow (clumpTexture uses implicit-LOD filtering)
+      const clump = cache ? clumpFromWarp(p.xz, rawWarp) : clumpAt(p.xz);
       const paint = canopyColor(tone, V, N, farK).mul(domeLight(clump, airK.mul(0.9))).toVar();
       If(airK.greaterThan(0.001), () => {
         paint.assign(paint.add(col(MEADOW.gust).mul(MEADOW.gustGain).mul(windBand(p.xz)).mul(max(grazeOf(V, N), farK.mul(0.6))).mul(airK)));
       });
-      If(dist.lessThan(220), () => {
-        const along = dot(p.xz, WIND_DIR), across = dot(p.xz, vec2(WIND_DIR.y.negate(), WIND_DIR.x));
-        const warp = vnoise2(p.xz.div(9).add(vec2(2.2, 5.1))).sub(0.5).mul(6);
-        const comb = vnoise2(vec2(across.add(warp).mul(2.9), along.mul(0.75))).mul(0.6).add(vnoise2(vec2(across.mul(0.9), along.mul(0.28)).add(31.7)).mul(0.4)).sub(0.5);
-        const fineK = float(1).sub(smoothstep(90, 220, dist));
-        paint.assign(paint.mul(float(1).add(saturate(comb.mul(2.2)).mul(0.12).mul(fineK)).sub(saturate(comb.mul(-2.2)).mul(0.1).mul(fineK))));
-      });
+      if (inner < 240) {
+        If(dist.lessThan(220), () => {
+          const along = dot(p.xz, WIND_DIR), across = dot(p.xz, vec2(WIND_DIR.y.negate(), WIND_DIR.x));
+          const warp = vnoise2(p.xz.div(9).add(vec2(2.2, 5.1))).sub(0.5).mul(6);
+          const comb = vnoise2(vec2(across.add(warp).mul(2.9), along.mul(0.75))).mul(0.6).add(vnoise2(vec2(across.mul(0.9), along.mul(0.28)).add(31.7)).mul(0.4)).sub(0.5);
+          const fineK = float(1).sub(smoothstep(90, 220, dist));
+          paint.assign(paint.mul(float(1).add(saturate(comb.mul(2.2)).mul(0.12).mul(fineK)).sub(saturate(comb.mul(-2.2)).mul(0.1).mul(fineK))));
+        });
+      }
       const openCov = float(1).sub(cover);
       If(openCov.greaterThan(0.001), () => {
-        paint.assign(paint.mul(float(1).add(swardGrain(p.xz, dist.mul(meadowFrame.pxAngle)).mul(MEADOW.grainAmt).mul(openCov))));
+        const gVal = float(0).toVar();
+        if (cache) {
+          If(inCache, () => {
+            gVal.assign(swardGrainFromParts(cacheC.x, cacheC.y, dist.mul(meadowFrame.pxAngle)));
+          }).Else(() => {
+            gVal.assign(swardGrain(p.xz, dist.mul(meadowFrame.pxAngle)));
+          });
+        } else {
+          gVal.assign(swardGrain(p.xz, dist.mul(meadowFrame.pxAngle)));
+        }
+        paint.assign(paint.mul(float(1).add(gVal.mul(MEADOW.grainAmt).mul(openCov))));
       });
       const fl = fieldLight(N, p.xz);
       const sk = skim(abs(dot(V, N)));
       const c = farGold(mix(paint, groundDiffuse(tone), cover.mul(0.92)).mul(fl), dist, sk).toVar();
+      const cacheA = vec4(0).toVar();
+      const cacheB = vec4(0).toVar();
+      const needAB = openCov.greaterThan(0.001).or(dist.greaterThan(40));
+      if (cache) {
+        If(inCache.and(needAB), () => {
+          cacheA.assign(cache.sampleA(p.xz));
+          cacheB.assign(cache.sampleB(p.xz));
+        });
+      }
       If(dist.greaterThan(MEADOW.farMassAt[0]), () => {
-        c.assign(c.mul(farMass(p.xz, dist)));
+        if (cache) {
+          If(inCache, () => {
+            c.assign(c.mul(mix(vec3(1, 1, 1), vec3(...MEADOW.farMassTint), farMassFactorFromRaw(cacheA.w, dist))));
+          }).Else(() => {
+            c.assign(c.mul(farMass(p.xz, dist)));
+          });
+        } else {
+          c.assign(c.mul(farMass(p.xz, dist)));
+        }
       });
       const driftRaw = float(0).toVar();
-      const needDrift = openCov.greaterThan(0.001).or(dist.greaterThan(40));
+      const needDrift = cache
+        ? dist.greaterThan(40).or(openCov.greaterThan(0.001).and(inCache.not()))
+        : openCov.greaterThan(0.001).or(dist.greaterThan(40));
       If(needDrift, () => {
         driftRaw.assign(flowerDrift(p.xz));
       });
       If(openCov.greaterThan(0.001), () => {
-        If(airK.greaterThan(0.001), () => {
-          c.assign(mix(c, col(MEADOW.farStroke).mul(fl), farStroke(p.xz).mul(airK).mul(openCov).mul(MEADOW.farStrokeAmt)));
-        });
-        If(dist.greaterThan(MEADOW.farBloomAt[0]), () => {
-          c.assign(mix(c, col(MEADOW.farBloom).mul(fl), farBloom(p.xz, driftRaw, dist).mul(openCov).mul(MEADOW.farBloomAmt)));
-        });
-        If(airK.greaterThan(0.001), () => {
-          const pp = palePatch(p.xz, driftRaw).mul(airK).mul(openCov);
-          c.assign(mix(c, col(MEADOW.patch).mul(fl), pp.mul(MEADOW.patchAmt)));
-        });
+        if (cache) {
+          If(inCache, () => {
+            If(airK.greaterThan(0.001), () => {
+              c.assign(mix(c, col(MEADOW.farStroke).mul(fl), cacheB.x.mul(airK).mul(openCov).mul(MEADOW.farStrokeAmt)));
+            });
+            If(dist.greaterThan(MEADOW.farBloomAt[0]), () => {
+              c.assign(mix(c, col(MEADOW.farBloom).mul(fl), farBloomFromBase(cacheB.y, dist).mul(openCov).mul(MEADOW.farBloomAmt)));
+            });
+            If(airK.greaterThan(0.001), () => {
+              c.assign(mix(c, col(MEADOW.patch).mul(fl), cacheB.z.mul(airK).mul(openCov).mul(MEADOW.patchAmt)));
+            });
+          }).Else(() => {
+            If(airK.greaterThan(0.001), () => {
+              c.assign(mix(c, col(MEADOW.farStroke).mul(fl), farStroke(p.xz).mul(airK).mul(openCov).mul(MEADOW.farStrokeAmt)));
+            });
+            If(dist.greaterThan(MEADOW.farBloomAt[0]), () => {
+              c.assign(mix(c, col(MEADOW.farBloom).mul(fl), farBloom(p.xz, driftRaw, dist).mul(openCov).mul(MEADOW.farBloomAmt)));
+            });
+            If(airK.greaterThan(0.001), () => {
+              const pp = palePatch(p.xz, driftRaw).mul(airK).mul(openCov);
+              c.assign(mix(c, col(MEADOW.patch).mul(fl), pp.mul(MEADOW.patchAmt)));
+            });
+          });
+        } else {
+          If(airK.greaterThan(0.001), () => {
+            c.assign(mix(c, col(MEADOW.farStroke).mul(fl), farStroke(p.xz).mul(airK).mul(openCov).mul(MEADOW.farStrokeAmt)));
+          });
+          If(dist.greaterThan(MEADOW.farBloomAt[0]), () => {
+            c.assign(mix(c, col(MEADOW.farBloom).mul(fl), farBloom(p.xz, driftRaw, dist).mul(openCov).mul(MEADOW.farBloomAmt)));
+          });
+          If(airK.greaterThan(0.001), () => {
+            const pp = palePatch(p.xz, driftRaw).mul(airK).mul(openCov);
+            c.assign(mix(c, col(MEADOW.patch).mul(fl), pp.mul(MEADOW.patchAmt)));
+          });
+        }
       });
-      // tyre furrow and landing disc: only sampled inside the 64 m trail window
-      const td = p.xz.sub(sh.trail.u.center);
-      If(max(abs(td.x), abs(td.y)).lessThan(TRAIL_SIZE * 0.5 - 1.0), () => {
-        const tr = sh.trail.sample(p.xz);
-        c.assign(mix(c, col(MEADOW.trail), saturate(tr.trench.mul(0.96).add(tr.landed.mul(0.45)))));
-      });
+      // tyre furrow and landing disc: only sampled inside the 64 m trail window (LOD 0 only)
+      if (inner < TRAIL_SIZE) {
+        const td = p.xz.sub(sh.trail.u.center);
+        If(max(abs(td.x), abs(td.y)).lessThan(TRAIL_SIZE * 0.5 - 1.0), () => {
+          const tr = sh.trail.sample(p.xz);
+          c.assign(mix(c, col(MEADOW.trail), saturate(tr.trench.mul(0.96).add(tr.landed.mul(0.45)))));
+        });
+      }
       const ndl = dot(N, sunDirNode);
       const grassCol = mix(fieldShadow(float(0.25)), c, vis).mul(groundContact(sh, p.xz)).toVar();
       // distant wildflower drifts: a soft cream bloom over the tips where the heads are too small to draw
       If(dist.greaterThan(40).and(vis.greaterThan(0.001)), () => {
         const drift = driftRaw.mul(smoothstep(40, 90, dist)).mul(airK.mul(0.7).add(0.3)).mul(mapV.x);
-        const dpv: N = driftPatch(p.xz, drift, dist, sk);
+        const dpv = vec2(0, 0).toVar();
+        if (cache) {
+          If(inCache, () => {
+            dpv.assign(driftPatchFromCache(cacheA.x, cacheA.y, drift, dist, sk).patch);
+          }).Else(() => {
+            dpv.assign(driftPatch(p.xz, drift, dist, sk));
+          });
+        } else {
+          dpv.assign(driftPatch(p.xz, drift, dist, sk));
+        }
         grassCol.assign(mix(grassCol, driftColor(dist, sk, dpv.y).mul(fl), dpv.x.mul(vis)));
       });
       // stone causeway: the Citadel's limestone ramp
@@ -255,17 +382,47 @@ export class Terrain {
     return m;
   }
 
-  update(cam: Vector3) {
+  update(cam: Vector3, heightAt?: (x: number, z: number) => number) {
     for (const l of this.lods) {
       const s = l.spacing * 2;
-      (l.offset.value as Vector3).set(Math.round(cam.x / s) * s, 0, Math.round(cam.z / s) * s);
+      const ox = Math.round(cam.x / s) * s;
+      const oz = Math.round(cam.z / s) * s;
+      (l.offset.value as Vector3).set(ox, 0, oz);
+      const sampleHf = heightAt && l.spacing <= 4;
+      for (const t of l.tiles) {
+        const wx = ox + t.lcx;
+        const wz = oz + t.lcz;
+        const hw = t.halfW;
+        const bs = t.geo.boundingSphere!;
+        if (sampleHf) {
+          let yMin = Infinity, yMax = -Infinity;
+          for (let sj = -1; sj <= 1; sj++) {
+            for (let si = -1; si <= 1; si++) {
+              const y = heightAt(wx + si * hw, wz + sj * hw);
+              if (y < yMin) yMin = y;
+              if (y > yMax) yMax = y;
+            }
+          }
+          const cy = (yMin + yMax) * 0.5;
+          const hy = (yMax - yMin) * 0.5 + 28;
+          bs.center.set(wx, cy, wz);
+          bs.radius = Math.hypot(hw + l.spacing * 2, hy, hw + l.spacing * 2);
+        } else {
+          bs.center.set(wx, cam.y - 100, wz);
+          bs.radius = Math.hypot(hw + l.spacing * 2, 1000, hw + l.spacing * 2);
+        }
+      }
     }
   }
 
   dispose() {
     for (const l of this.lods) {
-      l.mesh.geometry.dispose();
-      (l.mesh.material as MeshBasicNodeMaterial).dispose();
+      for (let i = 0; i < l.tiles.length; i++) {
+        const g = l.tiles[i].geo;
+        if (i > 0) g.deleteAttribute('position');
+        g.dispose();
+      }
+      l.mat.dispose();
     }
   }
 }

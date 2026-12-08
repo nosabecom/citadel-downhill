@@ -36,8 +36,8 @@ export const GI = {
   horizonBias: 0.06,
 
   /** How much of the occlusion reaches the picture (1 = all of it), and a contrast power on it. */
-  aoStrength: 0.8,
-  aoPower: 1.3,
+  aoStrength: 0.88,
+  aoPower: 1.32,
   /** No crevice goes below this much of its light: deep pockets stay coloured, never dead black. */
   aoMin: 0.45,
   /**
@@ -77,7 +77,7 @@ export const GI = {
   highlightGIKeep: 0.15,
 
   /** Bounce light added = gathered colour x giGain x mix(white, own hue, giAlbedoMix). */
-  giGain: 1.2,
+  giGain: 1.35,
   giAlbedoMix: 0.9,
   /** Gathered radiance is clamped per sample so a sun glint can't become a firefly. */
   giSampleMax: 2,
@@ -127,7 +127,7 @@ export const MOTION_BLUR = {
    * against the reference frames put half that closest (streaks of 30-35 px in the lower foreground,
    * ~11 px beside the rider; the reference shows 20-60 px and 5-20 px), with a third a close second.
    */
-  shutter: 1 / 40,
+  shutter: 1 / 44,
   /** Turf streaks fade in between these speeds (m/s): a slow climb stays blade-sharp. */
   speedLo: 8,
   speedHi: 24,
@@ -137,7 +137,7 @@ export const MOTION_BLUR = {
    * near the cap whatever the shutter, and the foreground was one long smear.
    */
   maxFrac: 0.09,
-  /** Taps per pass (compile-time). Two passes: taps^2 samples along the streak. */
+  /** Taps per pass (compile-time). Two passes: taps^2 samples along the streak (64-tap box). */
   taps: 8,
   /**
    * The rider's keep: turf within `riderInner` metres of the rider (measured in the picture, at the

@@ -49,8 +49,8 @@ export const ALPINE = {
    */
   strataLen: 26,
   reliefLen: 140,
-  relief: 1.3,
-  fadePx: 4,
+  relief: 1.5,
+  fadePx: 2.8,
   /** Snow edge noise: wavelengths (m) of the three octaves that break the snowline into ragged ribs. */
   snowNoise: [210, 62, 19] as const,
   /** Snow load: wavelength (m) of the face-to-face variation in how much snow lies, and its strength. */
@@ -94,7 +94,7 @@ export const PINES = {
   /** How far a distant copse pales into the far-meadow air (never to grey haze). */
   air: 0.32,
   /** Mip bias for the atlas (negative = sharper; the gutter is padded to level 3). */
-  lodBias: -1.0,
+  lodBias: -1.3,
   /** Bough clusters across a copse card, and how deep their light/shade breakup goes. */
   clusters: 11,
   clusterDepth: 0.26,

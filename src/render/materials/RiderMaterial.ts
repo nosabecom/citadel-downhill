@@ -13,9 +13,9 @@ import { MeshBasicNodeMaterial, DoubleSide, type Texture } from 'three/webgpu';
 import {
   Fn, normalWorld, positionWorld, positionLocal, positionGeometry, normalLocal, tangentLocal, cameraPosition, normalize, mix, dot, abs, pow,
   float, vec3, faceDirection, smoothstep, attribute, uniform, texture, uv, dFdx, dFdy, cross, inverseSqrt, max, min, sqrt, saturate, sin,
-  clamp, tangentWorld, exp, modelWorldMatrix, vec4, length, asin, cos,
+  clamp, tangentWorld, exp, modelWorldMatrix, vec4, length, asin, cos, reflect,
 } from 'three/tsl';
-import { RIDER, SUN_COLOR, SUN_DIR } from '../../config/look';
+import { RIDER, SKY, SUN_COLOR, SUN_DIR } from '../../config/look';
 import { col } from '../tsl/palette';
 import { skyColorClamped } from '../tsl/skyColor';
 import { sunDirNode, type SunMap } from '../tsl/sunVisibility';
@@ -54,8 +54,8 @@ interface Pair {
   grain?: number; bump?: number;
   /** Terminator softness (wrap) and falloff power of the sun term. */
   wrap?: number; power?: number;
-  /** Dielectric / metallic sheen: roughness and gain of the sun lobe, and a pale edge rim. */
-  rough?: number; spec?: number; edge?: boolean;
+  /** Dielectric / metallic sheen: roughness and gain of the sun lobe, clearcoat/metal env reflection, and a pale edge rim. */
+  rough?: number; spec?: number; env?: number; edge?: boolean;
   /** Warm light bleeding through the terminator (skin). */
   sss?: number;
 }
@@ -64,18 +64,18 @@ interface Pair {
 const HAIR_CAP = { lit: 0x6e4a24, shade: 0x2f1d0d };
 
 const PAIRS: Record<string, Pair> = {
-  Rider_SuitWhite: { lit: RIDER.suitLit, shade: RIDER.suitShade, sky: RIDER.suitShadeSkyMix, cloth: true, grain: 0.5, bump: 1.6, wrap: 0.02, power: 2.2, rough: 0.78, spec: 0.5 },
+  Rider_SuitWhite: { lit: RIDER.suitLit, shade: RIDER.suitShade, sky: RIDER.suitShadeSkyMix, cloth: true, grain: 0.5, bump: 1.85, wrap: 0.02, power: 2.2, rough: 0.78, spec: 0.5 },
   Rider_Skin: { lit: RIDER.skinLit, shade: RIDER.skinShade, wrap: 0.42, power: 1.5, rough: 0.56, spec: 0.8, sss: 0.1 },
   Rider_Hair: { lit: RIDER.hairLit, shade: RIDER.hairShade, wrap: 0.5, power: 1.3 },
   // The scalp cap under the strands: the strands' own root chestnut, lit and in shade (see
   // hairMaterial: root colour under the scatter term, and its ambient where AO buries a strand),
   // so a parting or a wind-lifted lock shows more hair, never a dark skullcap.
   Rider_HairCap: { lit: HAIR_CAP.lit, shade: HAIR_CAP.shade, wrap: 0.55, power: 1.25, rough: 0.62, spec: 0.3 },
-  Rider_Boots: { lit: RIDER.bootLit, shade: RIDER.bootShade, grain: 0.8, bump: 1.2, wrap: 0.3, power: 1.5, rough: 0.53, spec: 1.6 },
-  Bike_FrameCobalt: { lit: RIDER.frame, shade: RIDER.frameShade, wrap: 0.25, power: 1.4, rough: 0.3, spec: 2.4, edge: true },
-  Bike_TireGum: { lit: RIDER.tireGumLit, shade: RIDER.tireGumShade, grain: 0.7, bump: 1, wrap: 0.3, power: 1.4, rough: 0.68, spec: 0.6 },
-  Bike_TireTread: { lit: RIDER.tread, shade: RIDER.trimShade, grain: 0.8, bump: 1, wrap: 0.3, power: 1.4, rough: 0.82, spec: 0.4 },
-  Bike_MetalAlloy: { lit: RIDER.metalLit, shade: RIDER.metalShade, sky: 0.25, wrap: 0.2, power: 1.3, rough: 0.26, spec: 3.2, edge: true },
+  Rider_Boots: { lit: RIDER.bootLit, shade: RIDER.bootShade, grain: 0.8, bump: 1.35, wrap: 0.3, power: 1.5, rough: 0.46, spec: 1.9 },
+  Bike_FrameCobalt: { lit: RIDER.frame, shade: RIDER.frameShade, wrap: 0.25, power: 1.4, rough: 0.26, spec: 2.8, env: 0.24, edge: true },
+  Bike_TireGum: { lit: RIDER.tireGumLit, shade: RIDER.tireGumShade, grain: 0.7, bump: 1.15, wrap: 0.3, power: 1.4, rough: 0.68, spec: 0.6 },
+  Bike_TireTread: { lit: RIDER.tread, shade: RIDER.trimShade, grain: 0.8, bump: 1.15, wrap: 0.3, power: 1.4, rough: 0.82, spec: 0.4 },
+  Bike_MetalAlloy: { lit: RIDER.metalLit, shade: RIDER.metalShade, sky: 0.25, wrap: 0.2, power: 1.3, rough: 0.22, spec: 3.6, env: 0.52, edge: true },
   Bike_DarkTrim: { lit: RIDER.trim, shade: RIDER.trimShade, wrap: 0.3, power: 1.4, rough: 0.41, spec: 1.2 },
 };
 
@@ -169,6 +169,14 @@ export function riderMaterialFor(name: string, dyn: SunMap, ghost = false, tex: 
     }
     if (pair.sss) c = c.add(vec3(0.9, 0.28, 0.14).mul(D.mul(float(1).sub(D)).mul(4).mul(pair.sss)));
     if (pair.rough && pair.spec) c = c.add(sunCol.mul(ggx(Nn, V, pair.rough, 0.04)).mul(D).mul(pair.spec));
+    if (pair.env) {
+      // Crisp Fresnel sky + meadow reflection on painted enamel cobalt frame & machined alloy parts
+      const R = reflect(V.negate(), Nn);
+      const envSky = skyColorClamped(R, 1, 75);
+      const envCol = mix(col(SKY.valleyFloor), envSky, smoothstep(-0.12, 0.08, R.y));
+      const fres = pow(float(1).sub(ndv), 3.5).mul(0.82).add(0.18);
+      c = c.add(envCol.mul(fres).mul(pair.env).mul(mix(float(0.45), float(1), ao)).mul(mix(float(0.55), float(1), vis)));
+    }
     if (pair.cloth) {
       // cotton fuzz: the cloth's silhouette catches a soft pale edge from the sky
       c = mix(c, col(RIDER.suitHalf), pow(float(1).sub(ndv), 3.2).mul(0.35).mul(float(1).sub(D)));

@@ -490,7 +490,22 @@ export function makeFortressStone(ctx: StoneCtx, tex: StoneTex = {}, opts: Stone
       }
       tint.assign(mix(vec3(1, 1, 1), clamp(tint, 0.5, 1.3), detail.mul(0.7).add(0.3)));
     }
-    const grain = clamp(lum(tint), 0.6, 1.3);
+    // Close-up (< 38 m) chiseled limestone micro-relief & mineral grain (analytic world-space finite difference, zero cost far off)
+    const microGrain = float(1).toVar();
+    If(dist.lessThan(38).and(face.greaterThan(0.1)), () => {
+      const mFade = float(1).sub(smoothstep(14, 38, dist)).mul(face);
+      const mp = vec2(p.z.add(p.x.mul(0.41)), p.y.add(p.x.mul(0.73)));
+      const eps = 0.016;
+      const mAt = (q: N) => vnoise2(q.mul(13.5)).mul(0.58).add(vnoise2(q.mul(37.0).add(vec2(7.3, 19.1))).mul(0.42));
+      const m0 = mAt(mp);
+      const mx = mAt(mp.add(vec2(eps, 0))).sub(m0);
+      const my = mAt(mp.add(vec2(0, eps))).sub(m0);
+      const tanH = normalize(cross(vec3(0, 1, 0), Ng).add(vec3(0, 0, 1e-4)));
+      const tanV = cross(Ng, tanH);
+      Nn.assign(normalize(Nn.sub(tanH.mul(mx.mul(0.55).mul(mFade))).sub(tanV.mul(my.mul(0.55).mul(mFade)))));
+      microGrain.assign(mix(float(1), float(0.95).add(m0.mul(0.1)), mFade));
+    });
+    const grain = clamp(lum(tint).mul(microGrain), 0.6, 1.3);
 
     // --- direct sun: the face's own normal, the real sun, the dual shadow cascade. Nothing else.
     const sunDot = dot(Ng, sunDirNode);
@@ -812,9 +827,9 @@ export function makeWallMoss(ctx: StoneCtx, form: 'cushion' | 'drape' | 'tuft' |
     const Nn: N = noBump ? Ng : bryoBump(Ng, p, float(Lk.bump).mul(float(1).sub(smoothstep(Lk.bumpFade[0], Lk.bumpFade[1], dist))));
     const frond = float(0.55).toVar();
     if (!farLod) {
-      If(dist.lessThan(70), () => {
+      If(dist.lessThan(80), () => {
         const speck = vnoise2(vec2(p.x.add(p.z), p.y).mul(61).add(seed.mul(31))).mul(0.55).add(vnoise2(vec2(p.z.sub(p.x), p.y).mul(23)).mul(0.45));
-        const nearFade = float(1).sub(smoothstep(20, 70, dist));
+        const nearFade = float(1).sub(smoothstep(24, 80, dist));
         frond.assign(mix(float(0.55), smoothstep(0.3, 0.72, speck), nearFade));
       });
     }

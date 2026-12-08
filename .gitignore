@@ -3,6 +3,7 @@ node_modules/
 dist/
 artifacts/
 .wrangler/
+.vercel/
 *.log
 *.tmp
 .npmrc
@@ -45,3 +46,5 @@ blender/**/cache/
 blender/ref/
 # Dot-prefixed scratch files and work folders from authoring passes
 blender/**/.*
+.vercel
+.env*

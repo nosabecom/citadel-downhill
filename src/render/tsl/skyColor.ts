@@ -2,9 +2,9 @@
 // 13-stop LUT, interpolated in sRGB with monotone cubic, converted to linear, indexed by sqrt(e/90).
 import { DataTexture, RGBAFormat, HalfFloatType, LinearFilter, ClampToEdgeWrapping, DataUtils } from 'three/webgpu';
 import {
-  Fn, texture, vec2, vec3, float, uniform, asin, clamp, sqrt, saturate, atan, smoothstep, mix, fwidth, abs, max, min, normalize,
+  Fn, texture, vec2, vec3, float, uniform, asin, clamp, sqrt, saturate, atan, smoothstep, mix, fwidth, abs, max, min, normalize, dot, pow,
 } from 'three/tsl';
-import { SKY, SKY_STOPS } from '../../config/look';
+import { SKY, SKY_STOPS, SUN_COLOR, SUN_DIR } from '../../config/look';
 import { monotoneCubic, hexToRgb, srgbToLinear } from '../../core/math';
 import { col } from './palette';
 import { fbm2 } from './noise';
@@ -85,9 +85,16 @@ export const skyBackground = Fn(([dirIn]: [N]) => {
   // valley side: left of the Citadel, fading out behind the rider
   const valley = smoothstep(caz.sub(0.08), caz.sub(0.36), phi).mul(float(1).sub(smoothstep(2.3, 2.8, phi.negate())));
 
-  // cirrus: one or two long brush strokes, never behind the Citadel
+  // Subtle physical Mie solar scatter aureole around the afternoon sun (keeps the cobalt-periwinkle sky palette pure)
+  const sunCos = saturate(dot(dir, vec3(SUN_DIR[0], SUN_DIR[1], SUN_DIR[2])));
+  const aboveHoriz = smoothstep(-0.5, 4.0, e);
+  const sunAureole = pow(sunCos, 24).mul(0.085).add(pow(sunCos, 180).mul(0.22)).mul(aboveHoriz);
+  baseCol.addAssign(col(SUN_COLOR).mul(sunAureole));
+
+  // cirrus: long alpine brush strokes with fine wispy filaments, never behind the Citadel
   const cq = vec2(phi.mul(1.15).add(skyUniforms.time.mul(SKY.cirrusDrift)), e.mul(0.55));
-  const cmask = smoothstep(0.6, 0.78, fbm2(cq))
+  const cDetail = fbm2(cq.mul(vec2(2.6, 3.2)).add(vec2(7.3, 1.9))).sub(0.5).mul(0.14);
+  const cmask = smoothstep(0.6, 0.78, fbm2(cq).add(cDetail))
     .mul(smoothstep(SKY.cirrusElev[0], SKY.cirrusElev[0] + 1.5, e))
     .mul(float(1).sub(smoothstep(SKY.cirrusElev[1] - 2.5, SKY.cirrusElev[1], e)))
     .mul(valley)

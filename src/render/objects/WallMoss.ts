@@ -576,11 +576,11 @@ function cushionOutlineLod(RINGS: number, SEGS: number): Built {
   return finish(pos, null, col, wind, idx);
 }
 
-/** Four cushion tessellation tiers: 112 tris (<38m), 50 tris w/ matched 0.83 rim (38..82m), 24 tris (82..145m), 7 tris (>145m). */
-const CUSHION_LOD_DIST = [38, 82, 145] as const;
-// Measured from nearest point of the piece's bounding sphere -> every vertex is strictly beyond bumpFade[1]=48m / speck=70m!
-const CUSHION_NOBUMP_MAT_DIST = 50;
-const CUSHION_FAR_MAT_DIST = 72;
+/** Four cushion tessellation tiers: 112 tris (<46m), 50 tris w/ matched 0.83 rim (46..96m), 24 tris (96..165m), 7 tris (>165m). */
+const CUSHION_LOD_DIST = [46, 96, 165] as const;
+// Measured from nearest point of the piece's bounding sphere -> every vertex is strictly beyond bumpFade[1]=62m / speck=80m!
+const CUSHION_NOBUMP_MAT_DIST = 64;
+const CUSHION_FAR_MAT_DIST = 84;
 
 function cushionMatTierFor(d: number, prev: number): number {
   const h = 4;
@@ -700,6 +700,8 @@ export class WallMoss {
   get drawables() { return this.group.children.length; }
 
   setEye(pos: Vector3) { this.eye.copy(pos); }
+  /** Multiplier on cushion/tuft streaming radius & nearLod (< 1 on integrated/tile GPUs). */
+  windowScale = 1;
 
   private attach(e: Entry) {
     const g = e.grown!;
@@ -759,7 +761,7 @@ export class WallMoss {
       e.count.drape = dN;
       this.group.add(mesh);
     }
-    if (g.tuft.inst.length > 0 && e.dist < W.window.tuft) {
+    if (g.tuft.inst.length > 0 && e.dist < W.window.tuft * this.windowScale) {
       this.attachTuft(e);
     }
     e.live = true;
@@ -881,7 +883,10 @@ export class WallMoss {
     if (!env || !this.entries.length) return;
     let e = this.eye;
     if (!Number.isFinite(e.x)) e = new Vector3(this.entries[0].p.x, 0, this.course!.start.z);
-    const R = W.window.cushion, keep = R + W.windowKeep;
+    const ws = this.windowScale;
+    const R = W.window.cushion * ws, keep = R + W.windowKeep * ws;
+    const nearR = W.nearLod * ws;
+    const tuftR = W.window.tuft * ws;
     const first = this.stats.grown === 0 || !Number.isFinite(this.lastEye.x) || this.lastEye.distanceTo(e) > 50;
     const t0 = performance.now();
     let attachedThisFrame = 0;
@@ -890,14 +895,14 @@ export class WallMoss {
     for (const en of this.entries) {
       const d = Math.hypot(en.p.x - e.x, en.p.z - e.z);
       en.dist = d;
-      const near = d < W.nearLod;
+      const near = d < nearR;
       if (en.live) {
         if (d > R + 30) {
           this.evict(en);
           changed = true;
         } else if (en.cushionMesh && en.cushionGeos && en.grown) {
           // Zero-copy LOD + lazy kidMesh creation/eviction + material switch with hysteresis
-          if (near !== en.uploadedNear && Math.abs(d - W.nearLod) > 8) {
+          if (near !== en.uploadedNear && Math.abs(d - nearR) > 8) {
             if (near) {
               if (!en.kidMesh) {
                 if (first || attachedThisFrame === 0) {
@@ -921,7 +926,7 @@ export class WallMoss {
               en.count.cushion = en.grown.cushion.main;
               changed = true;
             }
-          } else if (!near && en.kidMesh && d > W.nearLod + 35) {
+          } else if (!near && en.kidMesh && d > nearR + 35) {
             this.evictKids(en);
             changed = true;
           }
@@ -948,13 +953,13 @@ export class WallMoss {
             en.cushionMesh.material = this.mats.cushion[matTier];
             if (en.kidMesh) en.kidMesh.material = this.mats.cushion[matTier];
           }
-          if (!en.tuftMesh && d < W.window.tuft && en.grown.tuft.inst.length > 0) {
+          if (!en.tuftMesh && d < tuftR && en.grown.tuft.inst.length > 0) {
             if (first || attachedThisFrame === 0) {
               this.attachTuft(en);
               attachedThisFrame++;
               changed = true;
             }
-          } else if (en.tuftMesh && d > W.window.tuft + 25) {
+          } else if (en.tuftMesh && d > tuftR + 25) {
             this.group.remove(en.tuftMesh);
             disposeInstancedView(en.tuftMesh.geometry, true);
             en.tuftMesh.dispose();

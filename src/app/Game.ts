@@ -18,7 +18,7 @@ import { loadModels, type Models } from '../render/assets';
 import { loadPineImpostor } from '../render/objects/PineForest';
 import { AudioEngine } from '../audio/AudioEngine';
 import { Hud, fmt, PILL_CALLOUTS, type ModeId, type RideFrame } from '../ui/Hud';
-import { load as loadSave, save as writeSave, medalFor, type SaveData } from './save';
+import { load as loadSave, save as writeSave, medalFor, type SaveData, type QualityPreset } from './save';
 import { telemetry, recordFrame, resetFrameWindow } from '../debug/telemetry';
 import { CITADEL_PLACEMENT } from '../config/look';
 import { setupShot } from '../debug/shots';
@@ -82,11 +82,31 @@ export class Game {
   private perchCache: { src: unknown; n: number; out: Perch[] } = { src: null, n: -1, out: [] };
   /** What the HUD's trick indicator reads each frame (reused, never reallocated). */
   private ride: RideFrame = { mode: 'ground', airT: 0, speed: 0, chain: [], live: -1, manual: false, drift: -1, driftStage: 0, lineOpen: false, mult: 1, grindBal: 0, grindMove: 0, grindLock: 0 };
+  /** Reused camera-director input object (zero per-frame GC allocation). */
+  private camIn: {
+    s: RiderSnapshot; mode: RiderState['mode']; airT: number; pred: RiderState['predLand']; apexIn: number;
+    gliding: boolean; finished: boolean; shake: number; tier: number; course: Course; citadel: Vector3;
+    classic: boolean; dt: number; time: number;
+  } | null = null;
+  /** Adaptive 120 FPS resolution governor state (disabled for ?shot= captures). */
+  private quality: QualityPreset = 'auto';
+  private showFps = false;
+  private emaMs = 8.33;
+  private govUpT = 0;
+  private govDownT = 0;
+  private govCooldown = 2.0;
+  private perfHudT = 0;
+  private pausedByTab = false;
+  private gpuLost = false;
 
   constructor(readonly canvas: HTMLCanvasElement, hudRoot: HTMLElement) {
     this.hud = new Hud(hudRoot);
-    // Tab or ? brings the quick-controls strip back (or puts it away) at any point in a run
+    // Tab or ? brings the quick-controls strip back (or puts it away) at any point in a run; P toggles FPS
     addEventListener('keydown', (e) => {
+      if (e.code === 'KeyP' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        this.toggleFps();
+        return;
+      }
       if (e.code !== 'Tab' && e.key !== '?') return;
       e.preventDefault();
       if (!e.repeat && this.state === 'run') this.hud.toggleKeys();
@@ -95,8 +115,13 @@ export class Game {
       document.documentElement.style.setProperty(k, v);
     }
     this.classic = this.saveData.settings.classicCam;
+    this.quality = this.saveData.settings.quality;
+    this.showFps = this.saveData.settings.showFps;
     const params = new URLSearchParams(location.search);
     this.shot = params.get('shot');
+    this.hud.setPrefs(this.quality, this.showFps && !this.shot);
+    this.hud.onQualityCycle = () => this.cycleQuality();
+    this.hud.onFpsToggle = () => this.toggleFps();
     this.ev.on((e) => this.onEvent(e));
   }
 
@@ -116,12 +141,27 @@ export class Game {
     }
     telemetry.assetErrors = loaded.errors;
     this.view = new GameView(this.canvas);
-    await this.view.init(course, this.models, pines);
+    const initOpts = this.shot || this.quality === 'ultra'
+      ? { msaa: 4, densityScale: 1 }
+      : this.quality === 'performance'
+        ? { msaa: 1, densityScale: 0.22 }
+        : {};
+    await this.view.init(course, this.models, pines, initOpts);
+    // Release raw GLTF model handles immediately so V8/Chromium can reclaim boot memory (Helium Memory Saver)
+    this.models = {};
+    this.applyQualityPreset();
     telemetry.backend = this.view.isWebGPU ? 'webgpu' : 'webgl2-fallback';
     const dev = (this.view.renderer.backend as unknown as { device?: GPUDevice }).device;
     dev?.addEventListener?.('uncapturederror', (e: Event) => {
       telemetry.errors.push('webgpu: ' + ((e as GPUUncapturedErrorEvent).error?.message ?? 'unknown'));
     });
+    dev?.lost?.then((info) => {
+      if (info.reason === 'destroyed') return;
+      this.gpuLost = true;
+      this.view.renderer.setAnimationLoop(null);
+      this.hud.showNotice('graphics paused by browser', () => location.reload());
+    });
+    document.addEventListener('visibilitychange', () => this.onVisibilityChange());
     this.newRun('timeAttack', true);
     telemetry.state = 'title';
     console.info(`[citadel] boot ${Math.round(performance.now() - t0)} ms, backend ${telemetry.backend}`);
@@ -140,27 +180,136 @@ export class Game {
       this.view.director.startOpening(course, new Vector3(this.s.x, this.s.y, this.s.z));
     }
     this.last = performance.now();
-    await this.warmUp(dev);
+    await this.warmUp(dev, 1);
     if (!this.shot) {
       this.stageTitle();
-      await this.warmUp(dev);
+      await this.warmUp(dev, 1);
     }
     this.hud.setLoading(null);
     telemetry.ready = true;
     this.last = performance.now();
-    this.view.renderer.setAnimationLoop(() => this.frame());
+    this.govCooldown = 2.0;
+    if (!document.hidden && !this.gpuLost) this.view.renderer.setAnimationLoop(() => this.frame());
+  }
+
+  private cycleQuality() {
+    const order: QualityPreset[] = ['auto', 'ultra', 'performance'];
+    this.quality = order[(order.indexOf(this.quality) + 1) % order.length];
+    this.saveData.settings.quality = this.quality;
+    writeSave(this.saveData);
+    // Switching between 1x and 4x MSAA requires recreating the WebGPU scene pass cleanly
+    const wantMsaa = this.quality === 'ultra' ? 4 : this.quality === 'performance' ? 1 : (this.view?.isIntegratedGPU ? 1 : 4);
+    if (this.view && wantMsaa !== this.view.msaa) {
+      location.reload();
+      return;
+    }
+    this.applyQualityPreset();
+  }
+
+  private toggleFps() {
+    this.showFps = !this.showFps;
+    this.saveData.settings.showFps = this.showFps;
+    writeSave(this.saveData);
+    this.hud.setPrefs(this.quality, this.showFps && !this.shot);
+  }
+
+  private applyQualityPreset() {
+    this.hud.setPrefs(this.quality, this.showFps && !this.shot);
+    telemetry.quality = this.quality;
+    if (!this.view) return;
+    const dpr = typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1;
+    if (this.shot) {
+      this.view.setBaseDpr(1);
+      this.view.setDensityScale(1);
+      this.view.setRenderScale(1);
+    } else if (this.quality === 'ultra') {
+      // Flagship 5090 / 8K-class mode: native HiDPI + 1.5x minimum SSAA on 1x displays (up to 2.5x, clamped to maxTexDim)
+      this.view.setBaseDpr(Math.min(Math.max(dpr, 1.5), 2.5));
+      this.view.setDensityScale(1);
+      this.view.setRenderScale(1);
+    } else if (this.quality === 'performance') {
+      this.view.setBaseDpr(1);
+      this.view.setDensityScale(0.25);
+      this.view.setRenderScale(0.7);
+    } else if (this.view.isIntegratedGPU) {
+      // Mobile/integrated tile GPUs (e.g. Adreno X1-85 / Intel UHD): lush visuals with smart density & scale
+      this.view.setBaseDpr(1);
+      this.view.setDensityScale(0.32);
+      this.view.setRenderScale(0.7);
+    } else {
+      // Discrete GPU Auto: native 4K HiDPI (or crisp 1.25x SSAA on 1080p/1440p displays, capped at 2160p height) + 120 FPS governor
+      const cap4k = 2160 / Math.max(1, innerHeight);
+      this.view.setBaseDpr(Math.max(1, Math.min(Math.max(dpr, 1.25), 2.0, cap4k)));
+      this.view.setDensityScale(1);
+      this.view.setRenderScale(1);
+    }
+    telemetry.renderScale = this.view.renderScale;
+    this.govUpT = 0;
+    this.govDownT = 0;
+    this.govCooldown = 1.5;
+  }
+
+  /** Pause rendering & audio cleanly when tab is hidden so Helium Memory Saver never spikes CPU/GPU or dt. */
+  private onVisibilityChange() {
+    if (!this.view || !telemetry.ready || this.gpuLost) return;
+    if (document.hidden) {
+      this.pausedByTab = true;
+      this.view.renderer.setAnimationLoop(null);
+      if (this.audio.ctx && this.audio.ctx.state === 'running') void this.audio.ctx.suspend();
+    } else if (this.pausedByTab) {
+      this.pausedByTab = false;
+      this.last = performance.now();
+      this.govCooldown = 2.0;
+      this.govUpT = 0;
+      this.govDownT = 0;
+      if (this.audio.ctx && this.audio.ctx.state === 'suspended') void this.audio.ctx.resume();
+      this.view.renderer.setAnimationLoop(() => this.frame());
+    }
   }
 
   /**
-   * Warm-up behind the loading line. The first frames make the GPU process build every pipeline
-   * and upload the baked 2K maps; JavaScript frame times look smooth while that backlog queues up
-   * and then the picture stalls for seconds. Render real frames (the actual passes and targets)
-   * and wait for the GPU to finish each one before the title is allowed to appear.
+   * Gentle 120 FPS (8.33 ms) adaptive resolution governor with hysteresis.
+   * Disabled on `?shot=` stills and in `ultra` preset.
    */
-  private async warmUp(dev: GPUDevice | undefined) {
-    // every kit piece is drawn during the warm-up wherever it stands (aqueducts, gates, the
-    // alabaster causeway far down the course), and one spray particle, so no pipeline is first
-    // built in the middle of a run
+  private updateGovernor(rawMs: number, dt: number) {
+    if (this.shot || this.quality === 'ultra' || this.state === 'boot' || this.frozen || dt <= 0) return;
+    if (rawMs > 0.5 && rawMs < 120) this.emaMs = this.emaMs * 0.92 + rawMs * 0.08;
+    if (this.govCooldown > 0) { this.govCooldown -= dt; return; }
+    const isPerf = this.quality === 'performance';
+    const isInt = this.view.isIntegratedGPU;
+    const lo = isPerf ? 0.5 : isInt ? 0.55 : 0.75;
+    const hi = isPerf ? 0.9 : 1.0;
+    const downMs = isPerf ? 9.2 : isInt ? 11.5 : 9.4;
+    const upMs = isPerf ? 6.5 : isInt ? 7.8 : 6.8;
+    if (this.emaMs > downMs && this.view.renderScale > lo + 0.001) {
+      this.govDownT += dt;
+      this.govUpT = 0;
+      if (this.govDownT >= 1.5) {
+        this.view.setRenderScale(Math.max(lo, this.view.renderScale - 0.05));
+        telemetry.renderScale = this.view.renderScale;
+        this.govDownT = 0;
+        this.govCooldown = 1.4;
+      }
+    } else if (this.emaMs < upMs && this.view.renderScale < hi - 0.001) {
+      this.govUpT += dt;
+      this.govDownT = 0;
+      if (this.govUpT >= 3.0) {
+        this.view.setRenderScale(Math.min(hi, this.view.renderScale + 0.05));
+        telemetry.renderScale = this.view.renderScale;
+        this.govUpT = 0;
+        this.govCooldown = 2.0;
+      }
+    } else {
+      this.govDownT = Math.max(0, this.govDownT - dt * 2);
+      this.govUpT = Math.max(0, this.govUpT - dt * 2);
+    }
+  }
+
+  /**
+   * Warm-up behind the loading line. The first frame makes the GPU process build every pipeline
+   * and upload the baked 2K maps; waiting for the queue ensures the title appears without a stall.
+   */
+  private async warmUp(dev: GPUDevice | undefined, frames = 1) {
     // Warm up one mesh per distinct material (not every spatial chunk) so all pipelines compile up front
     const seenMat = new Set<unknown>();
     const kit: typeof this.view.fortress.group.children = [];
@@ -170,7 +319,7 @@ export class Game {
     }
     for (const m of kit) m.frustumCulled = false;
     this.view.particles.emit('grass', this.s.x, this.s.y, this.s.z, 1, 0);
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < frames; i++) {
       this.frame();
       if (dev?.queue?.onSubmittedWorkDone) await dev.queue.onSubmittedWorkDone();
       else await new Promise((r) => setTimeout(r, 60));
@@ -460,22 +609,33 @@ export class Game {
 
   private camInput(dt: number) {
     const s = this.s;
-    return {
-      s: this.drawSnap.x === 0 && this.drawSnap.z === 0 ? this.curSnap : this.drawSnap,
-      mode: s.mode, airT: s.airT, pred: s.predLand, apexIn: s.apexIn, gliding: s.gliding, finished: s.finished,
-      shake: s.shake, tier: s.tier, course: this.course, citadel: this.view.citadel.group.position,
-      classic: this.classic, dt, time: this.time,
-    };
+    const snap = this.drawSnap.x === 0 && this.drawSnap.z === 0 ? this.curSnap : this.drawSnap;
+    let c = this.camIn;
+    if (!c) {
+      c = this.camIn = {
+        s: snap, mode: s.mode, airT: s.airT, pred: s.predLand, apexIn: s.apexIn, gliding: s.gliding, finished: s.finished,
+        shake: s.shake, tier: s.tier, course: this.course, citadel: this.view.citadel.group.position,
+        classic: this.classic, dt, time: this.time,
+      };
+    } else {
+      c.s = snap; c.mode = s.mode; c.airT = s.airT; c.pred = s.predLand; c.apexIn = s.apexIn;
+      c.gliding = s.gliding; c.finished = s.finished; c.shake = s.shake; c.tier = s.tier;
+      c.course = this.course; c.citadel = this.view.citadel.group.position; c.classic = this.classic;
+      c.dt = dt; c.time = this.time;
+    }
+    return c;
   }
 
   private frame() {
     const now = performance.now();
-    let dt = (now - this.last) / 1000;
+    const rawMs = now - this.last;
+    let dt = rawMs / 1000;
     this.last = now;
-    recordFrame(dt * 1000);
+    recordFrame(rawMs);
     dt = Math.min(dt, 0.1);
     if (this.frozen) dt = 0;
     this.time += dt;
+    this.updateGovernor(rawMs, dt);
     this.input.pollPad();
 
     if (this.state === 'run' && !this.frozen) {
@@ -563,6 +723,14 @@ export class Game {
       telemetry.wideRenders = this.view.wideRenders;
       telemetry.triangles = this.view.triangles;
       telemetry.cpuRenderMs = +this.view.frameMs.toFixed(2);
+      telemetry.renderScale = this.view.renderScale;
+      if (this.showFps && !this.shot) {
+        this.perfHudT += dt;
+        if (this.perfHudT >= 0.25) {
+          this.perfHudT = 0;
+          this.hud.setPerf(telemetry.fps, this.view.renderScale, this.quality, this.view.drawW, this.view.drawH);
+        }
+      }
       this.hud.update(dt, {
         time: s.runTime, flow: s.flow, lineOpen: s.line.open, lineTotal: s.line.total, mult: s.line.mult, score: s.score,
         endless: this.mode === 'endless', distance: s.distance,

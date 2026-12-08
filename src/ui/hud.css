@@ -543,6 +543,63 @@ html, body {
 .modes button.sel { opacity: 1; }
 .modes button.sel::before { content: '— '; }
 .title-hint { margin-top: 16px; font-size: 13px; opacity: 0.75; letter-spacing: 0.16em; }
+.title-prefs {
+  display: flex;
+  gap: 20px;
+  margin-top: 12px;
+}
+.title-prefs button {
+  all: unset;
+  cursor: pointer;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  font-variant: small-caps;
+  text-transform: lowercase;
+  opacity: 0.72;
+  padding-bottom: 2px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.35);
+  transition: opacity 0.2s, border-color 0.2s;
+}
+.title-prefs button:hover { opacity: 1; border-bottom-color: rgba(255, 255, 255, 0.85); }
+
+.hud-perf {
+  position: absolute;
+  right: 40px;
+  bottom: 14px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  font-variant: small-caps;
+  text-transform: lowercase;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s;
+}
+.hud-perf.show { opacity: 0.72; }
+
+.hud-notice {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  pointer-events: auto;
+  background: rgba(20, 32, 92, 0.45);
+  transition: opacity 0.3s;
+}
+.hud-notice.off { opacity: 0; pointer-events: none; }
+.notice-msg { font-size: 15px; letter-spacing: 0.16em; font-variant: small-caps; text-transform: lowercase; }
+.notice-btn {
+  all: unset;
+  cursor: pointer;
+  font-size: 14px;
+  letter-spacing: 0.18em;
+  font-variant: small-caps;
+  text-transform: lowercase;
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.85);
+}
 
 .results {
   position: absolute;

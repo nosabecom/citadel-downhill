@@ -71,6 +71,7 @@ export async function loadPineImpostor(): Promise<PineAssets | null> {
       t.magFilter = LinearFilter;
       t.minFilter = LinearMipmapLinearFilter;
       t.generateMipmaps = true;
+      t.anisotropy = 16;
       t.needsUpdate = true;
     }
     return { albedo, geometry, data };

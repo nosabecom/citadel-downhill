@@ -41,14 +41,14 @@ export class GameView {
   readonly scene = new Scene();
   readonly director: CameraDirector;
   pipeline!: Pipeline;
-  readonly dyn: SunMap;
-  readonly cit: SunMap;
+  dyn!: SunMap;
+  cit!: SunMap;
   /**
    * The rampart's own shadow map: a long strip of the wall ahead of the camera, static kit only,
    * redrawn when the camera has travelled `SHADOW.wideStep` (not every frame). It carries turret
    * and merlon shadows on the masonry out to where the eye stops resolving them.
    */
-  readonly wide: SunMap;
+  wide!: SunMap;
   private wideAt = new Vector3(Infinity, 0, 0);
   private wideBuild = -1;
   /** How many times the wide map has been drawn (telemetry: it should tick once per `wideStep` of travel). */
@@ -92,7 +92,19 @@ export class GameView {
   private tmpRS = new Vector3();
   readonly capeDrive: CapeDrive;
   isWebGPU = false;
+  isIntegratedGPU = false;
+  highFidelity = true;
+  msaa = POST.msaa;
   frameMs = 0;
+  baseDpr = 1;
+  renderScale = 1;
+  drawW = 1920;
+  drawH = 1080;
+  private maxTexDim = 8192;
+  private densityScale = 1;
+  private dynFrozenKey = '';
+  private readonly hfHeight = (x: number, z: number) => this.course.hf.heightAt(x, z);
+  private readonly courseHeight = (x: number, z: number) => this.course.heightAt(x, z);
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new WebGPURenderer({ canvas, antialias: false, reversedDepthBuffer: true });
@@ -101,14 +113,6 @@ export class GameView {
     this.renderer.setPixelRatio(1);
     this.renderer.info.autoReset = false;
     this.director = new CameraDirector(innerWidth / innerHeight);
-    this.dyn = new SunMap(SHADOW.dynamicSize, SHADOW.dynamicWidth, SHADOW.dynamicDepth, LAYER_CASTER);
-    this.cit = new SunMap(SHADOW.citadelSize, 1, 1, LAYER_CITADEL);
-    this.wide = new SunMap(SHADOW.wideSize, SHADOW.wideWidth, SHADOW.wideDepth, LAYER_KIT, SHADOW.wideHeight, SHADOW.wideEdge);
-    // biases follow the texel: across the strip it is width / size, up the sun's slope finer
-    const wideTexel = SHADOW.wideWidth / SHADOW.wideSize;
-    this.wide.normalBias.value = wideTexel * SHADOW.wideNormalBias;
-    this.wide.depthBias.value = wideTexel * SHADOW.wideDepthBias;
-    this.wide.setPenumbra(SHADOW.widePenumbra);
     this.casterMat = makeCasterMaterial(this.casterCam);
     this.capeDrive = {
       al: [0, 0, 0], ac: [0, 0, 0], ar: [0, 0, 0], frameVel: [0, 0, 0], back: [0, 0, 1], up: [0, 1, 0], right: [1, 0, 0], vel: [0, 0, 0], wind: [0, 0, 0],
@@ -117,23 +121,65 @@ export class GameView {
     };
   }
 
-  async init(course: Course, models: Models, pines: PineAssets | null = null) {
+  async init(course: Course, models: Models, pines: PineAssets | null = null, opts: { msaa?: number; densityScale?: number } = {}) {
     await this.renderer.init();
     this.isWebGPU = !!(this.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
+    const dev = (this.renderer.backend as unknown as { device?: GPUDevice & { adapterInfo?: GPUAdapterInfo } }).device;
+    this.maxTexDim = dev?.limits?.maxTextureDimension2D ?? 8192;
+    let info: GPUAdapterInfo | undefined = dev?.adapterInfo;
+    let isFallback = false;
+    if (!info && typeof navigator !== 'undefined' && navigator.gpu) {
+      try {
+        const ad = await navigator.gpu.requestAdapter();
+        info = ad?.info;
+        isFallback = Boolean((ad as unknown as { isFallbackAdapter?: boolean })?.isFallbackAdapter);
+      } catch { /* ignore */ }
+    }
+    const gpuStr = `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.description ?? ''}`;
+    this.isIntegratedGPU = Boolean(
+      isFallback ||
+      /qualcomm|adreno|mali|powervr|intel|swiftshader|llvmpipe|basic render/i.test(gpuStr),
+    );
+    const msaaParam = new URLSearchParams(location.search).get('t.msaa');
+    const msaaOverride = msaaParam ? Number(msaaParam) : NaN;
+    if (Number.isFinite(msaaOverride) && (msaaOverride === 1 || msaaOverride === 4)) {
+      this.msaa = msaaOverride;
+    } else if (opts.msaa !== undefined) {
+      this.msaa = opts.msaa;
+    } else {
+      this.msaa = this.isIntegratedGPU ? 1 : POST.msaa;
+    }
+    this.highFidelity = this.msaa >= 4;
+    this.densityScale = opts.densityScale ?? (this.isIntegratedGPU ? 0.32 : 1);
+    const dynSize = this.highFidelity ? SHADOW.dynamicSize : 2048;
+    const citSize = this.highFidelity ? SHADOW.citadelSize : 2048;
+    const wideSize = this.highFidelity ? SHADOW.wideSize : 2048;
+    this.dyn = new SunMap(dynSize, SHADOW.dynamicWidth, SHADOW.dynamicDepth, LAYER_CASTER);
+    // Scale near contact biases with texel density (4096 -> 1.75 cm/texel cuts peter-panning in half)
+    const dynScale = SHADOW.dynamicSize / dynSize;
+    this.dyn.normalBias.value = SHADOW.normalBias * dynScale;
+    this.dyn.depthBias.value = SHADOW.depthBias * dynScale;
+    this.cit = new SunMap(citSize, 1, 1, LAYER_CITADEL);
+    this.wide = new SunMap(wideSize, SHADOW.wideWidth, SHADOW.wideDepth, LAYER_KIT, SHADOW.wideHeight, SHADOW.wideEdge);
+    const wideTexel = SHADOW.wideWidth / wideSize;
+    this.wide.normalBias.value = wideTexel * SHADOW.wideNormalBias;
+    this.wide.depthBias.value = wideTexel * SHADOW.wideDepthBias;
+    this.wide.setPenumbra(SHADOW.widePenumbra);
     this.scene.backgroundNode = skyBackground(positionLocal);
     this.course = course;
     this.syncWallCurve(course);
     this.terrainGPU = new TerrainGPU(course.hf);
-    this.trail = new TrailMap();
+    this.trail = new TrailMap(this.highFidelity ? 1024 : 512);
     this.meadowCache = new MeadowCache();
     const sh = { terrain: this.terrainGPU, dyn: this.dyn, trail: this.trail, cache: this.meadowCache };
     this.terrain = new Terrain(sh);
     const hasFirstInstance = this.isWebGPU && this.renderer.hasFeature('indirect-first-instance');
-    this.meadow = new Meadow(sh, hasFirstInstance);
-    this.shells = new GrassShells(sh);
+    this.meadow = new Meadow(sh, hasFirstInstance, this.densityScale, this.msaa);
+    this.shells = new GrassShells(sh, this.msaa);
     this.meadow.group.add(this.shells.group);
     const stoneCtx = { dyn: this.dyn, cit: this.cit, wide: this.wide };
     this.fortress = new Fortress(models, stoneCtx);
+    this.fortress.moss.windowScale = this.isIntegratedGPU || this.msaa < 4 ? 0.6 : 1;
     this.citadel = new Citadel(models.citadel, stoneCtx);
     this.mountains = new Mountains(models.mountains);
     this.pineAssets = pines;
@@ -149,7 +195,7 @@ export class GameView {
       this.birds.mesh, this.windfx.rings, this.windfx.lines, this.particles.mesh, this.ghost.group].forEach(add);
     this.fortress.sync(course);
     this.setupBirds();
-    this.pipeline = new Pipeline(this.renderer, this.scene, this.director.cam);
+    this.pipeline = new Pipeline(this.renderer, this.scene, this.director.cam, this.msaa);
     this.resize();
     addEventListener('resize', () => this.resize());
   }
@@ -166,8 +212,8 @@ export class GameView {
     const sh = { terrain: this.terrainGPU, dyn: this.dyn, trail: this.trail, cache: this.meadowCache };
     this.terrain = new Terrain(sh);
     const hasFirstInstance = this.isWebGPU && this.renderer.hasFeature('indirect-first-instance');
-    this.meadow = new Meadow(sh, hasFirstInstance);
-    this.shells = new GrassShells(sh);
+    this.meadow = new Meadow(sh, hasFirstInstance, this.densityScale, this.msaa);
+    this.shells = new GrassShells(sh, this.msaa);
     this.meadow.group.add(this.shells.group);
     this.scene.add(this.terrain.group, this.meadow.group);
     this.pines.setTerrain(this.pineAssets, this.terrainGPU);
@@ -176,6 +222,8 @@ export class GameView {
     this.citadel.group.position.copy(this.citadel.basePos);
     this.fortress.sync(course);
     this.wideAt.x = Infinity;
+    this.dynFrozenKey = '';
+    this.meadow.setDensityScale(this.densityScale);
     this.setupBirds();
     this.windfx.reset();
   }
@@ -255,11 +303,37 @@ export class GameView {
   }
 
   resize() {
-    const w = innerWidth, h = innerHeight;
+    const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
+    const maxScale = Math.min(this.maxTexDim / w, this.maxTexDim / h);
+    const eff = Math.max(0.5, Math.min(this.baseDpr * this.renderScale, maxScale));
+    this.renderer.setPixelRatio(eff);
     this.renderer.setSize(w, h, false);
+    this.drawW = Math.max(1, Math.round(w * eff));
+    this.drawH = Math.max(1, Math.round(h * eff));
     this.director.cam.aspect = w / h;
     this.director.cam.updateProjectionMatrix();
     this.pipeline.u.aspect.value = w / h;
+  }
+
+  /** Set the base HiDPI / supersampling pixel ratio (1.0..2.5); clamped safely to WebGPU maxTextureDimension2D. */
+  setBaseDpr(dpr: number) {
+    const d = Math.round(Math.max(1, Math.min(2.5, dpr)) * 20) / 20;
+    if (Math.abs(d - this.baseDpr) < 0.001) return;
+    this.baseDpr = d;
+    this.resize();
+  }
+
+  /** Adjust internal render scale (0.5..1.0) without changing CSS size; skips work if unchanged. */
+  setRenderScale(scale: number) {
+    const s = Math.round(Math.max(0.5, Math.min(1, scale)) * 20) / 20;
+    if (Math.abs(s - this.renderScale) < 0.001) return;
+    this.renderScale = s;
+    this.resize();
+  }
+
+  setDensityScale(scale: number) {
+    this.densityScale = Math.max(0.25, Math.min(1, scale));
+    this.meadow?.setDensityScale(this.densityScale);
   }
 
   /** Static Citadel shadow, rendered once (and again only if the Citadel drifts far in Endless). */
@@ -302,22 +376,30 @@ export class GameView {
     // collar anchors and this frame's body colliders, straight from the posed rig
     this.rider.capeColliders(d);
     const h = snap.heading;
-    d.back = [Math.sin(h), 0, Math.cos(h)];
-    d.right = [Math.cos(h), 0, -Math.sin(h)];
-    d.up = [0, 1, 0];
-    d.vel = [snap.vx, snap.vy, snap.vz];
+    d.back[0] = Math.sin(h); d.back[1] = 0; d.back[2] = Math.cos(h);
+    d.right[0] = Math.cos(h); d.right[1] = 0; d.right[2] = -Math.sin(h);
+    d.up[0] = 0; d.up[1] = 1; d.up[2] = 0;
+    d.vel[0] = snap.vx; d.vel[1] = snap.vy; d.vel[2] = snap.vz;
     // the oblique alpine breeze: up-slope toward the cliff with a little lift, stronger at speed
     const gust = (1 + 0.22 * Math.sin(time * 0.7) + 0.12 * Math.sin(time * 1.9 + 1.3)) * (info.still > 0 ? CAPE_SIM.breezeStill : 1);
     const B = CAPE_SIM.breeze, K = CAPE_SIM.breezePerSpeed;
-    d.wind = [(B[0] + K[0] * snap.speed) * gust, (B[1] + K[1] * snap.speed) * gust, (B[2] + K[2] * snap.speed) * gust];
-    if (info.air) d.wind = [snap.vx + info.air[0] * gust, snap.vy + info.air[1] * gust, snap.vz + info.air[2] * gust];
+    if (info.air) {
+      d.wind[0] = snap.vx + info.air[0] * gust;
+      d.wind[1] = snap.vy + info.air[1] * gust;
+      d.wind[2] = snap.vz + info.air[2] * gust;
+    } else {
+      d.wind[0] = (B[0] + K[0] * snap.speed) * gust;
+      d.wind[1] = (B[1] + K[1] * snap.speed) * gust;
+      d.wind[2] = (B[2] + K[2] * snap.speed) * gust;
+    }
     const ta = this.tmpTa, tb = this.tmpTb;
     this.rider.torso(ta, tb);
     d.torsoA[0] = ta.x; d.torsoA[1] = ta.y; d.torsoA[2] = ta.z;
     d.torsoB[0] = tb.x; d.torsoB[1] = tb.y; d.torsoB[2] = tb.z;
     d.speed = snap.speed; d.glide = info.glide; d.tuck = snap.tuck; d.grind = info.grind; d.updraft = info.updraft;
     d.still = info.still; d.chargeLeft = info.chargeLeft; d.groundY = info.groundY; d.time = time;
-    d.frameVel = info.frozen ? [snap.vx, snap.vy, snap.vz] : [0, 0, 0];
+    if (info.frozen) { d.frameVel[0] = snap.vx; d.frameVel[1] = snap.vy; d.frameVel[2] = snap.vz; }
+    else { d.frameVel[0] = 0; d.frameVel[1] = 0; d.frameVel[2] = 0; }
     if (reset) { this.cape.reset(d); this.capeAcc = 0; }
     this.capeAcc += Math.min(dt, 0.05);
     const step = 1 / 120;
@@ -339,6 +421,7 @@ export class GameView {
     this.terrainGPU.sync(this.renderer);
     this.fortress.moss.setEye(cam.position);
     this.fortress.sync(this.course);
+    if (this.isIntegratedGPU || this.msaa < 4) this.fortress.cullByDistance(cam.position.z);
     // Citadel shadow map translates exactly in Endless (Game.slideCitadelShadow); only rebake initially or after huge drift
     if (!this.citadelBaked || Math.abs(this.citadel.group.position.z - this.citadelBakeZ) > 20000) this.bakeCitadel();
     this.cit.matrix.value; // keep
@@ -355,12 +438,16 @@ export class GameView {
     meadowUniforms.riderFwd.value.set(-Math.sin(snap.heading), -Math.cos(snap.heading));
     const lift = snap.y - this.course.heightAt(snap.x, snap.z, snap.y + 1);
     meadowUniforms.riderAir.value = Math.min(1, Math.max(0, (lift - 0.08) / 0.5));
-    riderUniforms.pxAngle.value = (2 * Math.tan((cam.fov * Math.PI) / 360)) / Math.max(1, innerHeight);
+    riderUniforms.pxAngle.value = (2 * Math.tan((cam.fov * Math.PI) / 360)) / this.drawH;
     // dynamic sun map: centred a little ahead of the rider so camera + rider + nearby kit fit
     const fwd = this.tmpFwd.set(-Math.sin(snap.heading), 0, -Math.cos(snap.heading));
     const center = this.tmpCenter.set(snap.x, snap.y, snap.z).addScaledVector(fwd, 14);
-    this.dyn.fit(center, SHADOW.dynamicDepth);
-    this.dyn.render(this.renderer, this.scene, this.casterMat, this.casterCam);
+    const fKey = p.frozen ? `${snap.x.toFixed(2)},${snap.y.toFixed(2)},${snap.z.toFixed(2)},${snap.heading.toFixed(3)}` : '';
+    if (!p.frozen || fKey !== this.dynFrozenKey) {
+      this.dyn.fit(center, SHADOW.dynamicDepth);
+      this.dyn.render(this.renderer, this.scene, this.casterMat, this.casterCam);
+      this.dynFrozenKey = fKey;
+    }
     this.updateWide(cam.position);
     // trail map: segment between the previous and current rear-wheel contact
     const wheel = this.tmpWheel.set(snap.x, snap.y, snap.z).addScaledVector(fwd, -0.52);
@@ -370,13 +457,13 @@ export class GameView {
     this.trail.update(this.renderer, snap.x, snap.z, this.prevWheel.x, this.prevWheel.z, wheel.x, wheel.z, p.grounded && !p.frozen ? push : 0, p.frozen ? 0 : dt);
     this.prevWheel.copy(wheel);
     // meadow + terrain
-    this.terrain.update(cam.position);
+    this.terrain.update(cam.position, this.hfHeight);
     const camFwd = this.tmpCamFwd;
     cam.getWorldDirection(camFwd);
     const riderPos = this.tmpRiderPos.set(snap.x, snap.y, snap.z);
-    this.meadow.update(cam.position, camFwd.x, camFwd.z, riderPos, snap.speed, push, snap.vx, snap.vz, cam.fov, innerHeight, camFwd, cam.aspect, cam);
+    this.meadow.update(cam.position, camFwd.x, camFwd.z, riderPos, snap.speed, push, snap.vx, snap.vz, cam.fov, this.drawH, camFwd, cam.aspect, cam, this.hfHeight);
     // Use bare heightfield (not course.heightAt which includes overhead decks) to match the rendered shell surface
-    this.shells.update(cam.position, (x, z) => this.course.hf.heightAt(x, z));
+    this.shells.update(cam.position, this.hfHeight);
     // update toroidal meadow field cache (incremental strips only) before meadow & shell passes read it
     this.meadowCache.update(this.renderer, cam.position);
     // per-tuft meadow passes + shell lattice vertex compute: after sun & trail maps, before scene pass
@@ -387,7 +474,7 @@ export class GameView {
     this.tmpRiderVel.set(snap.vx, snap.vy, snap.vz);
     this.windfx.update(this.course.rings, cam.position, time, this.tmpRiderMid, this.tmpRiderVel, p.tier, p.glide);
     this.particles.update(p.frozen ? 0 : dt);
-    this.ghost.update(time, (x, z) => this.course.heightAt(x, z));
+    this.ghost.update(time, this.courseHeight);
     // ground blur: reproject against a virtual previous camera displaced by velocity * shutter
     const shutter = 1 / 22;
     const prevCam = this.tmpPrevCam.copy(cam);
@@ -411,9 +498,16 @@ export class GameView {
   primeTrail(path: ReadonlyArray<readonly [number, number, number, number]>, speed: number) {
     if (path.length < 2) return;
     const last = path[path.length - 1];
-    for (let i = 1; i < path.length; i++) {
-      const a = path[i - 1], b = path[i];
-      this.trail.update(this.renderer, last[0], last[1], a[0], a[1], b[0], b[1], grassPush(speed, b[3]), Math.max(0, a[2] - b[2]));
+    // Stride by 3 segments (always landing on the final point) for identical furrow at 3x lower boot cost
+    const stride = path.length > 24 ? 3 : 1;
+    let prev = path[0];
+    for (let i = stride; i < path.length; i += stride) {
+      const b = path[i];
+      this.trail.update(this.renderer, last[0], last[1], prev[0], prev[1], b[0], b[1], grassPush(speed, b[3]), Math.max(0, prev[2] - b[2]));
+      prev = b;
+    }
+    if (prev !== last) {
+      this.trail.update(this.renderer, last[0], last[1], prev[0], prev[1], last[0], last[1], grassPush(speed, last[3]), Math.max(0, prev[2] - last[2]));
     }
     this.prevWheel.set(last[0], 0, last[1]);
   }

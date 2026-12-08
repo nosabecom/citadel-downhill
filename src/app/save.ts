@@ -1,26 +1,30 @@
 // Bests, splits, medals, ghosts and settings in localStorage (every access guarded).
 const KEY = 'citadel-downhill:v1';
 
+export type QualityPreset = 'auto' | 'ultra' | 'performance';
+
 export interface SaveData {
   bestTime: number | null;
   bestSplits: number[];
   bestScore: number;
   bestEndless: number;
   ghost: string | null;
-  settings: { classicCam: boolean; muted: boolean; pure: boolean };
+  settings: { classicCam: boolean; muted: boolean; pure: boolean; quality: QualityPreset; showFps: boolean };
   runs: number;
 }
 
 const blank = (): SaveData => ({
   bestTime: null, bestSplits: [], bestScore: 0, bestEndless: 0, ghost: null,
-  settings: { classicCam: false, muted: false, pure: false }, runs: 0,
+  settings: { classicCam: false, muted: false, pure: false, quality: 'auto', showFps: false }, runs: 0,
 });
 
 export function load(): SaveData {
   try {
     const s = localStorage.getItem(KEY);
     if (!s) return blank();
-    return { ...blank(), ...JSON.parse(s) };
+    const b = blank();
+    const p = JSON.parse(s) as Partial<SaveData>;
+    return { ...b, ...p, settings: { ...b.settings, ...(p.settings ?? {}) } };
   } catch {
     return blank();
   }
