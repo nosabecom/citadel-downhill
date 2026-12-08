@@ -28,6 +28,7 @@ import { hazeTransmit } from '../tsl/aerial';
 import { WALL_X } from '../../world/types';
 import { groundVis, groundContact, type GroundShading } from './Terrain';
 import { tweak } from '../../debug/tweak';
+import { sceneMrtFlags } from '../post/Pipeline';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type N = any;
@@ -598,7 +599,12 @@ export class GrassShells {
       If(nonFinite(out.x).or(nonFinite(out.y)).or(nonFinite(out.z)).or(nonFinite(alpha)), () => { Discard(); });
       return vec4(out, alpha);
     })();
-    m.mrtNode = mrt({ gbuf: vec4(vRel, 1), nrm: vec4((normalize(vN) as N).mul(0.5).add(0.5), 1) });
+    const { giOn, useMrt } = sceneMrtFlags(useDither ? 1 : 4);
+    if (useMrt) {
+      m.mrtNode = giOn
+        ? mrt({ gbuf: vec4(vRel, 1), nrm: vec4((normalize(vN) as N).mul(0.5).add(0.5), 1) })
+        : mrt({ gbuf: vec4(vRel, 1) });
+    }
     return m;
   }
 

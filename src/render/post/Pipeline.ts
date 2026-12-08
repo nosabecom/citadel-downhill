@@ -31,6 +31,14 @@ const turf = (w: N): N => clamp(w, 0, 1);
 /** Below half coverage a texel counts as sky for sampling. */
 const GEO_MIN = 0.5;
 
+/** Whether the scene pass allocates gbuffer / normal MRT targets (disabled on 1x tile GPUs for 2x GMEM capacity). */
+export function sceneMrtFlags(msaa: number) {
+  const hf = msaa >= 4;
+  const giOn = tweak('gi', hf ? GI.enabled : 0) > 0.5;
+  const mbOn = tweak('mb', hf ? MOTION_BLUR.enabled : 0) > 0.5;
+  return { giOn, mbOn, useMrt: giOn || mbOn };
+}
+
 export class Pipeline {
   readonly rp: RenderPipeline;
   readonly u = {
@@ -87,9 +95,8 @@ export class Pipeline {
     // On 1x MSAA tile/integrated GPUs (e.g. Adreno X1-85), disable MRT GTAO/GI and velocity blur by default:
     // halves scenePass GMEM footprint (24 -> 12 B/px), saves ~90 MB unified VRAM and ~7 ms/frame while keeping
     // Bloom, FXAA 3.11, FidelityFX CAS, and every material's baked 64-ray AO & contact shadows.
-    this.giOn = tweak('gi', samples >= 4 ? GI.enabled : 0) > 0.5;
-    const mbOn = tweak('mb', samples >= 4 ? MOTION_BLUR.enabled : 0) > 0.5;
-    const useMrt = this.giOn || mbOn;
+    const { giOn, mbOn, useMrt } = sceneMrtFlags(samples);
+    this.giOn = giOn;
     const scenePass = pass(scene, camera, { samples });
     let gbufTex: N = null;
     if (useMrt) {

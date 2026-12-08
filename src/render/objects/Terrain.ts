@@ -22,6 +22,7 @@ import { WALL_X } from '../../world/types';
 import { tweak } from '../../debug/tweak';
 import { TRAIL_SIZE, type TrailMap } from './TrailMap';
 import type { MeadowCache } from './MeadowCache';
+import { sceneMrtFlags } from '../post/Pipeline';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type N = any;
@@ -395,7 +396,9 @@ export class Terrain {
       void stepAA;
       return outCol;
     })();
-    m.mrtNode = mrt({ gbuf: vec4(positionWorld.sub(cameraPosition), 1) });
+    if (sceneMrtFlags(highFidelity ? 4 : 1).useMrt) {
+      m.mrtNode = mrt({ gbuf: vec4(positionWorld.sub(cameraPosition), 1) });
+    }
     return m;
   }
 

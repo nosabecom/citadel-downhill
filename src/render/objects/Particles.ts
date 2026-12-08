@@ -12,6 +12,7 @@ import { attribute, dot, float, mix, mrt, normalView, normalWorld, positionViewD
 import { FX } from '../../config/look';
 import { GI } from '../../config/giLook';
 import { tweak } from '../../debug/tweak';
+import { sceneMrtFlags } from '../post/Pipeline';
 
 export type ParticleKind = 'grass' | 'petal' | 'dust' | 'chip' | 'blade' | 'loam' | 'spark' | 'ember';
 
@@ -85,7 +86,7 @@ export class Particles {
   private maxW: number;
   private maxP: number;
 
-  constructor(max = 900) {
+  constructor(max = 900, msaa = 4) {
     this.maxW = max;
     this.maxP = Math.max(64, Math.round(max * 0.4));
     const wm = new MeshBasicNodeMaterial();
@@ -111,8 +112,12 @@ export class Particles {
     pm.colorNode = vec3(1, 1, 1).mul(mix(float(0.86), float(1.04), normalWorld.y.mul(0.5).add(0.5)));
     // haze has no surface: it leaves the position and normal buffers alone (alpha 0 under the
     // blend), or the AO pass would shade the ground behind it as if it were a faceted ball
-    const none = vec4(0, 0, 0, 0);
-    pm.mrtNode = tweak('gi', GI.enabled) > 0.5 ? mrt({ gbuf: none, nrm: none }) : mrt({ gbuf: none });
+    const { giOn, useMrt } = sceneMrtFlags(msaa);
+    if (useMrt) {
+      const none = vec4(0, 0, 0, 0);
+      pm.mrtNode = giOn ? mrt({ gbuf: none, nrm: none }) : mrt({ gbuf: none });
+    }
+    void GI; void tweak;
     this.puffs = new InstancedMesh(pg, pm, this.maxP);
     this.puffs.instanceColor = new InstancedBufferAttribute(new Float32Array(this.maxP * 3).fill(1), 3);
     this.puffs.instanceMatrix.setUsage(DynamicDrawUsage);

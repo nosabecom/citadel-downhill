@@ -25,6 +25,7 @@ import { vnoise2 } from '../tsl/noise';
 import { sunDirNode } from '../tsl/sunVisibility';
 import { groundVis, groundContact, type GroundShading } from './Terrain';
 import { tweak } from '../../debug/tweak';
+import { sceneMrtFlags } from '../post/Pipeline';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type N = any;
@@ -206,7 +207,7 @@ export class Meadow {
       const args = new IndirectStorageBufferAttribute(new Uint32Array([geo.index!.count, 0, 0, 0, 0]), 5);
       geo.setIndirect(args);
       const argsNode: N = storage(args, 'uint', 5).toAtomic();
-      const mat = L.kind === 'flower' ? this.flowerMaterial(L, bufs, useDither) : this.leafMaterial(L, bufs);
+      const mat = L.kind === 'flower' ? this.flowerMaterial(L, bufs, useDither) : this.leafMaterial(L, bufs, useDither);
 
       let farArgsNode: N = null;
       let farMesh: Mesh | null = null;
@@ -677,7 +678,7 @@ export class Meadow {
     })();
   }
 
-  private leafMaterial(L: LayerSpec, bufs: N[]) {
+  private leafMaterial(L: LayerSpec, bufs: N[], useDither = false) {
     const m = new MeshBasicNodeMaterial();
     m.side = DoubleSide;
     const [A, B, C, D, E, F] = bufs.map((b) => b.toAttribute()) as N[];
@@ -789,9 +790,12 @@ export class Meadow {
       return mix(shade, lit, vis);
     })();
     const vCol: N = varying(leafCol, 'vLeafCol');
-    const vRel: N = varying(wpos.sub(cameraPosition), 'vLeafRel');
     m.colorNode = vCol;
-    m.mrtNode = mrt({ gbuf: vec4(vRel, 1), nrm: vec4(0.5, 1, 0.5, 1) });
+    const { giOn, useMrt } = sceneMrtFlags(useDither ? 1 : 4);
+    if (useMrt) {
+      const vRel: N = varying(wpos.sub(cameraPosition), 'vLeafRel');
+      m.mrtNode = giOn ? mrt({ gbuf: vec4(vRel, 1), nrm: vec4(0.5, 1, 0.5, 1) }) : mrt({ gbuf: vec4(vRel, 1) });
+    }
     return m;
   }
 
@@ -872,7 +876,9 @@ export class Meadow {
       }
       return vec4(outCol, outA);
     })();
-    m.mrtNode = mrt({ gbuf: vec4(vWorld.sub(cameraPosition), 1) });
+    if (sceneMrtFlags(useDither ? 1 : 4).useMrt) {
+      m.mrtNode = mrt({ gbuf: vec4(vWorld.sub(cameraPosition), 1) });
+    }
     return m;
   }
 

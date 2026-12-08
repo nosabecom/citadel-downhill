@@ -189,7 +189,7 @@ export class GameView {
     this.cape = new CapeView(this.dyn);
     this.birds = new Birds(300);
     this.windfx = new WindFx();
-    this.particles = new Particles();
+    this.particles = new Particles(900, this.msaa);
     this.ghost = new Ghost();
     const add = (o: Object3D) => this.scene.add(o);
     [this.terrain.group, this.meadow.group, this.fortress.group, this.citadel.group, this.mountains.group, this.pines.group, this.rider.root, this.cape.mesh,
