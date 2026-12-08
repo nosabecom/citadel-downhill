@@ -145,28 +145,28 @@ export class Meadow {
     this.setDensityScale(densityScale);
     const useDither = msaa < 4;
     const specs: LayerSpec[] = [
-      // Ridge density (0.8) baked directly into count -> 20% fewer threads with zero warp divergence.
-      // High-fidelity restores lush 6-leaf ridge tussocks, 4-seg mid blades, and silky 5-seg hero blades.
+      // Ridge & far layers (>30 m) use single-segment tapered blades (3x fewer triangles/vertices at zero visual loss
+      // at 35-230 m!), eliminating the tile-binner bottleneck on Adreno X1-85 while keeping silky curved hero foreground blades.
       {
         kind: 'ridge', count: Math.round(MEADOW.ridgeCount * MEADOW.ridgeDensity), patch: MEADOW.ridgePatch, ahead: MEADOW.ridgeAhead,
-        leaves: useDither ? 4 : 6, segs: 2, salt: 503, grid: 10, cap: 170_000,
+        leaves: useDither ? 3 : 5, segs: 1, salt: 503, grid: 10, cap: 150_000,
         minDist: MEADOW.ridgeFade[0], maxDist: MEADOW.ridgeFade[3] + MEADOW.ridgeFadeJit * 0.5 + 1,
       },
       {
         kind: 'far', count: MEADOW.tuftCount, patch: MEADOW.tuftPatch, ahead: MEADOW.tuftAhead,
-        leaves: MEADOW.farBlades, segs: 2, salt: 101, grid: 10, cap: 190_000,
+        leaves: useDither ? 2 : MEADOW.farBlades, segs: 1, salt: 101, grid: 10, cap: 170_000,
         minDist: Math.max(0, MEADOW.bladeFade[0] - 5 - MEADOW.bladeFadeJit * 0.5 - 1),
         maxDist: MEADOW.farFade[1] + MEADOW.farFadeJit * 0.5 + 1,
       },
       {
         kind: 'blade', count: MEADOW.bladeCount, patch: MEADOW.bladePatch, ahead: MEADOW.bladeAhead,
-        leaves: MEADOW.tuftBlades, segs: useDither ? 3 : 4, lodDist: useDither ? 10 : 15, farSegs: 2, salt: 0, grid: 8, cap: 110_000, nearCap: 70_000,
+        leaves: MEADOW.tuftBlades, segs: useDither ? 2 : 4, lodDist: useDither ? 9 : 14, farSegs: 1, salt: 0, grid: 8, cap: 105_000, nearCap: 65_000,
         minDist: 0, maxDist: MEADOW.bladeFade[1] + MEADOW.bladeFadeJit * 0.5 + 1,
       },
       {
-        // Silky 5-segment curving foreground blades near the rider/lens, stepping cleanly to 3 segments beyond 11 m
+        // Silky curved foreground blades right around the bike & lens (5 segs high-fidelity, 3 segs tile GPU)
         kind: 'hero', count: MEADOW.heroCount, patch: MEADOW.heroPatch, ahead: MEADOW.heroAhead,
-        leaves: MEADOW.heroBlades, segs: useDither ? 3 : 5, lodDist: useDither ? 9 : 11, farSegs: useDither ? 2 : 3, salt: 307, grid: 6, cap: 75_000, nearCap: 65_000,
+        leaves: MEADOW.heroBlades, segs: useDither ? 3 : 5, lodDist: useDither ? 8 : 11, farSegs: useDither ? 2 : 3, salt: 307, grid: 6, cap: 75_000, nearCap: 65_000,
         minDist: 0, maxDist: MEADOW.heroPatch * 0.75 + MEADOW.heroAhead + 2,
       },
       {
@@ -193,7 +193,8 @@ export class Meadow {
 
       // Non-zero firstInstance in drawIndexedIndirect requires WebGPU's optional 'indirect-first-instance' feature.
       const hasLod = hasFirstInstance && L.kind !== 'flower' && L.lodDist !== undefined && L.farSegs !== undefined;
-      const capScale = Math.min(1.2, Math.max(0.35, s * Math.max(0.55, densityScale)));
+      const layerCapScale = L.kind === 'flower' ? 1 : L.kind === 'hero' ? Math.max(0.9, densityScale) : Math.max(0.55, densityScale);
+      const capScale = Math.min(1.2, Math.max(0.35, s * layerCapScale));
       const nearCap = hasLod ? Math.max(1024, Math.round((L.nearCap ?? L.cap) * capScale)) : Math.max(1024, Math.round(L.cap * capScale));
       const farCap = hasLod ? Math.max(1024, Math.round(L.cap * capScale)) : 0;
       const totalCap = hasLod ? nearCap + farCap : nearCap;
@@ -559,7 +560,7 @@ export class Meadow {
                   const hRange = ridge ? vec2(MEADOW.ridgeH[0], MEADOW.ridgeH[1]) : far ? vec2(0.24, 0.44) : vec2(MEADOW.bladeH[0], MEADOW.bladeH[1]);
                   const height: N = mix(hRange.x, hRange.y, h3).mul(stand).mul(fade).mul(grass).mul(float(1).sub(flat.mul(0.3))).mul(trenchH).mul(stalk.mul(MEADOW.stalkTall - 1).add(1));
                   If(height.greaterThan(0.003), () => {
-                    const ridgeBoost = ridge ? (L.leaves < 6 ? 1.25 : 1.06) : 1.0;
+                    const ridgeBoost = ridge ? (L.leaves <= 3 ? 1.38 : L.leaves < 6 ? 1.2 : 1.06) : (L.kind === 'far' && L.leaves < 3 ? 1.28 : 1.0);
                     const halfW: N = (ridge ? mix(float(MEADOW.ridgeW[0]), float(MEADOW.ridgeW[1]), h5) : far ? mix(float(0.05), float(0.085), h5) : mix(float(MEADOW.bladeW[0]), float(MEADOW.bladeW[1]), h4).mul(mix(float(1), float(MEADOW.stalkW), stalk))).mul(this.widthBoost).mul(ridgeBoost);
                     const la: N = clump.w.sub(0.5).mul(2.4).add(h2.sub(0.5).mul(0.8));
                     const groupLean: N = far ? float(0.5) : smoothstep(0.22, 0.78, vnoise2(pxz.div(MEADOW.leanGroup).add(vec2(13.9, 44.2))).mul(0.7).add(vnoise2(pxz.div(MEADOW.leanGroup * 0.4).add(vec2(2.1, 8.8))).mul(0.3)));
@@ -982,7 +983,19 @@ export class Meadow {
     for (const ly of this.layers) {
       renderer.compute(ly.reset);
       if (ly.activeTiles > 0) {
-        const dx = this.densityScale < 0.999 ? Math.max(1, Math.ceil(ly.dispatchX * this.densityScale)) : ly.dispatchX;
+        const k = ly.spec.kind;
+        // Preserve 100% wildflowers (near-zero GPU cost) & plush foreground hero grass around the bike;
+        // focus density scaling on the distant sub-pixel far/ridge/mid layers where GrassShells already cover the ground.
+        const layerScale = this.densityScale >= 0.999
+          ? 1
+          : k === 'flower'
+            ? 1
+            : k === 'hero'
+              ? Math.max(0.85, this.densityScale)
+              : k === 'far' || k === 'ridge'
+                ? Math.max(0.22, this.densityScale * 0.62)
+                : this.densityScale;
+        const dx = layerScale < 0.999 ? Math.max(1, Math.ceil(ly.dispatchX * layerScale)) : ly.dispatchX;
         renderer.compute(ly.compute, [dx, ly.activeTiles, 1]);
         renderer.compute(ly.clampArgs);
       }

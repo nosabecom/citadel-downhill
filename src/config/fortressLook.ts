@@ -219,8 +219,8 @@ export const WALL_MOSS = {
   /** Starting instance capacity per form (grown on demand). */
   initialCap: { near: 120000, far: 180000, sprig: 12000 } as Record<'near' | 'far' | 'sprig', number>,
   /** Lobe tessellation (rings, segments): fine within `nearLod`, coarse beyond where a lobe is a few pixels. */
-  lobeNear: [4, 16] as const,
-  lobeFar: [3, 10] as const,
+  lobeNear: [3, 12] as const,
+  lobeFar: [2, 8] as const,
   /** Distance (m) over which a cushion's footprint widens by up to `hold` (coverage held as it nears a pixel). */
   holdFrom: [18, 110] as const,
   hold: 1.1,

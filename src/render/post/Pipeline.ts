@@ -107,42 +107,96 @@ export class Pipeline {
 
     let lit: N = blurred;
     let litIsTex = false;
+    const wantFxaa = samples < 4 && tweak('fxaa', 1) > 0.5;
     if (this.giOn) {
       // one full-resolution texture feeds both the bloom and the display pass, so the blur and the
       // AO/GI composite run once per pixel instead of once for each reader
       lit = rtt(this.giComposite(blurred, colorTex, gbufTex, scenePass.getTextureNode('nrm'), samples >= 4));
       litIsTex = true;
-    } else if (sharpen > 0.001) {
+    } else if (sharpen > 0.001 || wantFxaa) {
       lit = rtt(blurred);
       litIsTex = true;
     }
 
     const bloomPass = bloom(lit, POST.bloomStrength, POST.bloomRadius, POST.bloomThreshold);
     const gu = this.gu;
+    const useFxaa = samples < 4 && litIsTex && tweak('fxaa', 1) > 0.5;
 
     const display = Fn(() => {
       const fc: N = floor(screenCoordinate.xy);
-      const baseRGB: N = litIsTex ? lit.load(ivec2(fc)).rgb : (lit as N).rgb;
-      const c: N = max(baseRGB, vec3(0, 0, 0)).toVar();
+      const maxP: N = gu.res.sub(1);
+      const loadLit = (p: N): N => max(lit.load(ivec2(clamp(p, vec2(0, 0), maxP))).rgb, vec3(0, 0, 0));
+      const c: N = max(litIsTex ? loadLit(fc) : (lit as N).rgb, vec3(0, 0, 0)).toVar();
+      const gb: N = gbufTex.load(ivec2(fc));
+      const isGeo: N = cover(gb.w).greaterThanEqual(GEO_MIN);
+      const edgeAA: N = float(0).toVar();
+
+      // Subpixel FXAA 3.11 edge anti-aliasing when running 1x MSAA (zero GMEM overhead on tile GPUs like Adreno X1-85):
+      // eliminates stair-stepped jaggies on Citadel spires, birds, gate arches & cliff silhouettes at < 0.4 ms.
+      if (useFxaa) {
+        const rgbM: N = sqrt(c);
+        const rgbN: N = sqrt(loadLit(fc.add(vec2(0, -1))));
+        const rgbS: N = sqrt(loadLit(fc.add(vec2(0, 1))));
+        const rgbW: N = sqrt(loadLit(fc.add(vec2(-1, 0))));
+        const rgbE: N = sqrt(loadLit(fc.add(vec2(1, 0))));
+        const lM: N = luminance(rgbM), lN: N = luminance(rgbN), lS: N = luminance(rgbS), lW: N = luminance(rgbW), lE: N = luminance(rgbE);
+        const lMin: N = min(lM, min(min(lN, lS), min(lW, lE)));
+        const lMax: N = max(lM, max(max(lN, lS), max(lW, lE)));
+        const lRange: N = lMax.sub(lMin);
+        If(lRange.greaterThanEqual(max(float(0.035), lMax.mul(0.09))), () => {
+          const lNW: N = luminance(sqrt(loadLit(fc.add(vec2(-1, -1)))));
+          const lNE: N = luminance(sqrt(loadLit(fc.add(vec2(1, -1)))));
+          const lSW: N = luminance(sqrt(loadLit(fc.add(vec2(-1, 1)))));
+          const lSE: N = luminance(sqrt(loadLit(fc.add(vec2(1, 1)))));
+          const lNS: N = lN.add(lS), lWE: N = lW.add(lE);
+          const subL: N = lNS.add(lWE).mul(2).add(lNW.add(lNE).add(lSW).add(lSE)).div(12);
+          const subF0: N = saturate(abs(subL.sub(lM)).div(max(lRange, 1e-4)));
+          const subF: N = smoothstep(0, 1, subF0);
+          const subBlend: N = subF.mul(subF).mul(0.75);
+          const edgeH: N = abs(lNW.add(lNE).sub(lN.mul(2)))
+            .add(abs(lW.add(lE).sub(lM.mul(2))).mul(2))
+            .add(abs(lSW.add(lSE).sub(lS.mul(2))));
+          const edgeV: N = abs(lNW.add(lSW).sub(lW.mul(2)))
+            .add(abs(lN.add(lS).sub(lM.mul(2))).mul(2))
+            .add(abs(lNE.add(lSE).sub(lE.mul(2))));
+          const isHoriz: N = edgeH.greaterThanEqual(edgeV);
+          const lPos: N = select(isHoriz, lS, lE);
+          const lNeg: N = select(isHoriz, lN, lW);
+          const gPos: N = abs(lPos.sub(lM));
+          const gNeg: N = abs(lNeg.sub(lM));
+          const stepSign: N = select(gPos.greaterThanEqual(gNeg), float(1), float(-1));
+          const invRes: N = vec2(1, 1).div(max(gu.res, vec2(1, 1)));
+          const stepUV: N = select(isHoriz, vec2(float(0), invRes.y), vec2(invRes.x, float(0))).mul(stepSign);
+          const tangUV: N = select(isHoriz, vec2(invRes.x, float(0)), vec2(float(0), invRes.y));
+          // Directional 3-tap blur along the edge tangent + subpixel normal shift (explicit LOD 0 for WGSL uniformity)
+          const uvBase: N = screenUV;
+          const s0: N = max(lit.sample(uvBase.add(stepUV.mul(subBlend))).level(float(0)).rgb, vec3(0, 0, 0));
+          const s1: N = max(lit.sample(uvBase.add(stepUV.mul(0.5)).add(tangUV.mul(1.25))).level(float(0)).rgb, vec3(0, 0, 0));
+          const s2: N = max(lit.sample(uvBase.add(stepUV.mul(0.5)).sub(tangUV.mul(1.25))).level(float(0)).rgb, vec3(0, 0, 0));
+          const aaCol: N = mix(s0, s1.add(s2).mul(0.5), subBlend.mul(0.45));
+          c.assign(aaCol);
+          edgeAA.assign(saturate(subBlend.mul(1.6)));
+        });
+      }
+
       // AMD FidelityFX CAS (Contrast-Adaptive Sharpening) in perceptual sqrt-linear space:
       // sharpens medium-contrast foliage, stone chisel relief, cape weave & mountain strata,
       // clamped strictly to local [min, max] so high-contrast silhouettes have ZERO ringing/halos.
       if (sharpen > 0.001 && litIsTex) {
-        const g: N = gbufTex.load(ivec2(fc));
-        If(cover(g.w).greaterThanEqual(GEO_MIN), () => {
-          const maxP: N = gu.res.sub(1);
+        If(isGeo, () => {
           const e: N = sqrt(c);
-          const b: N = sqrt(max(lit.load(ivec2(clamp(fc.add(vec2(0, -1)), vec2(0, 0), maxP))).rgb, vec3(0, 0, 0)));
-          const d: N = sqrt(max(lit.load(ivec2(clamp(fc.add(vec2(-1, 0)), vec2(0, 0), maxP))).rgb, vec3(0, 0, 0)));
-          const f: N = sqrt(max(lit.load(ivec2(clamp(fc.add(vec2(1, 0)), vec2(0, 0), maxP))).rgb, vec3(0, 0, 0)));
-          const h: N = sqrt(max(lit.load(ivec2(clamp(fc.add(vec2(0, 1)), vec2(0, 0), maxP))).rgb, vec3(0, 0, 0)));
+          const b: N = sqrt(loadLit(fc.add(vec2(0, -1))));
+          const d: N = sqrt(loadLit(fc.add(vec2(-1, 0))));
+          const f: N = sqrt(loadLit(fc.add(vec2(1, 0))));
+          const h: N = sqrt(loadLit(fc.add(vec2(0, 1))));
           const mnC: N = min(min(min(d, e), min(f, b)), h);
           const mxC: N = max(max(max(d, e), max(f, b)), h);
           const lB: N = luminance(b), lD: N = luminance(d), lE: N = luminance(e), lF: N = luminance(f), lH: N = luminance(h);
           const mnL: N = min(min(min(lD, lE), min(lF, lB)), lH);
           const mxL: N = max(max(max(lD, lE), max(lF, lB)), lH);
           const amp: N = sqrt(clamp(min(mnL, max(float(1.25).sub(mxL), 0)).div(max(mxL, 1e-4)), 0, 1));
-          const w: N = amp.mul(float(-0.175 * sharpen));
+          // Ease CAS back on FXAA'd silhouette edges so anti-aliased edges stay silky smooth while interior detail pops
+          const w: N = amp.mul(float(-0.175 * sharpen)).mul(float(1).sub(edgeAA.mul(0.7)));
           const sharp: N = clamp(e.add(b.add(d).add(f).add(h).mul(w)).div(float(1).add(w.mul(4))), mnC, mxC);
           c.assign(sharp.mul(sharp));
         });

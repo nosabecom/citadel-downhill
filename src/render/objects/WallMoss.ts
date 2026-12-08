@@ -576,8 +576,8 @@ function cushionOutlineLod(RINGS: number, SEGS: number): Built {
   return finish(pos, null, col, wind, idx);
 }
 
-/** Four cushion tessellation tiers: 112 tris (<46m), 50 tris w/ matched 0.83 rim (46..96m), 24 tris (96..165m), 7 tris (>165m). */
-const CUSHION_LOD_DIST = [46, 96, 165] as const;
+/** Four cushion tessellation tiers: 60 tris (<34m), 24 tris outline (34..76m), 7 tris cap (76..140m), 5 tris (>140m). */
+const CUSHION_LOD_DIST = [34, 76, 140] as const;
 // Measured from nearest point of the piece's bounding sphere -> every vertex is strictly beyond bumpFade[1]=62m / speck=80m!
 const CUSHION_NOBUMP_MAT_DIST = 64;
 const CUSHION_FAR_MAT_DIST = 84;
@@ -674,14 +674,14 @@ export class WallMoss {
       if (spec && geo) this.turf.set(id, sampleTurf(geo, spec));
     }
     this.cushionGeos = [
-      cushionGeometry(W.lobeNear[0], W.lobeNear[1]),                       // 112 tris (< 50 m, exact original)
-      cushionGeometry(W.lobeFar[0], W.lobeFar[1], [0.42, 0.83, 1.08]),     // 50 tris (50..115 m, exact 0.83 dome rim & skirt)
-      cushionOutlineLod(2, 8),                                             // 24 tris (115..190 m, exact 6-lobe outline)
-      cushionOutlineLod(1, 7),                                             // 7 tris (190..340 m, exact 6-lobe cap)
+      cushionGeometry(W.lobeNear[0], W.lobeNear[1]),                       // 60 tris (< 34 m, full 6-lobe dome + tucked skirt)
+      cushionOutlineLod(W.lobeFar[0], W.lobeFar[1]),                       // 24 tris (34..76 m, exact 6-lobe outline)
+      cushionOutlineLod(1, 7),                                             // 7 tris (76..140 m, exact 6-lobe cap)
+      cushionOutlineLod(1, 5),                                             // 5 tris (> 140 m)
     ];
     this.kidGeos = [
-      cushionGeometry(3, 8, [0.42, 0.83, 1.08]),                           // 40 tris (< 50 m, exact 0.83 rim & skirt)
-      this.cushionGeos[2],                                                 // 24 tris (50..95 m)
+      cushionOutlineLod(2, 7),                                             // 21 tris (< 34 m, colony-heart sub-lobes)
+      this.cushionGeos[2],                                                 // 7 tris (34..78 m)
     ];
     this.drapeGeo = drapeGeometry();
     this.tuftGeo = tuftGeometry();

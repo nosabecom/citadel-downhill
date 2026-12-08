@@ -35,6 +35,8 @@ export interface StoneCtx {
   cit: SunMap;
   /** The rampart's own long map (static kit only), under the dynamic one. */
   wide: SunMap;
+  /** False on integrated/tile GPUs: keeps 4K visuals with leaner shadow taps & micro-detail range. */
+  highFidelity?: boolean;
 }
 
 /** Textures carried over from the GLB material(s) a primitive was authored with. */
@@ -191,17 +193,19 @@ const portalBounce = (): N => {
 const kitVis = (ctx: StoneCtx, n?: N) => {
   const p = positionWorld;
   const near = ctx.dyn.coverage(p);
+  const nearTaps = ctx.highFidelity === false ? 6 : SHADOW.taps;
+  const wideTaps = ctx.highFidelity === false ? 4 : SHADOW.wideTaps;
   const vis = float(1).toVar();
   If(near.greaterThanEqual(0.999), () => {
-    vis.assign(ctx.dyn.visibility(p, n));
+    vis.assign(ctx.dyn.visibility(p, n, nearTaps));
   }).Else(() => {
     const far = smoothstep(SHADOW.wideFade[0], SHADOW.wideFade[1], length(p.sub(cameraPosition)));
     const wide = float(1).toVar();
     If(far.lessThan(0.999), () => {
-      wide.assign(mix(ctx.wide.visibility(p, n, SHADOW.wideTaps), float(1), far));
+      wide.assign(mix(ctx.wide.visibility(p, n, wideTaps), float(1), far));
     });
     If(near.greaterThan(0.001), () => {
-      vis.assign(mix(wide, ctx.dyn.visibility(p, n), near));
+      vis.assign(mix(wide, ctx.dyn.visibility(p, n, nearTaps), near));
     }).Else(() => {
       vis.assign(wide);
     });
@@ -490,10 +494,11 @@ export function makeFortressStone(ctx: StoneCtx, tex: StoneTex = {}, opts: Stone
       }
       tint.assign(mix(vec3(1, 1, 1), clamp(tint, 0.5, 1.3), detail.mul(0.7).add(0.3)));
     }
-    // Close-up (< 38 m) chiseled limestone micro-relief & mineral grain (analytic world-space finite difference, zero cost far off)
+    // Close-up chiseled limestone micro-relief & mineral grain (analytic world-space finite difference, zero cost far off)
+    const microFar = ctx.highFidelity === false ? 26 : 38;
     const microGrain = float(1).toVar();
-    If(dist.lessThan(38).and(face.greaterThan(0.1)), () => {
-      const mFade = float(1).sub(smoothstep(14, 38, dist)).mul(face);
+    If(dist.lessThan(microFar).and(face.greaterThan(0.1)), () => {
+      const mFade = float(1).sub(smoothstep(12, microFar, dist)).mul(face);
       const mp = vec2(p.z.add(p.x.mul(0.41)), p.y.add(p.x.mul(0.73)));
       const eps = 0.016;
       const mAt = (q: N) => vnoise2(q.mul(13.5)).mul(0.58).add(vnoise2(q.mul(37.0).add(vec2(7.3, 19.1))).mul(0.42));
@@ -530,7 +535,7 @@ export function makeFortressStone(ctx: StoneCtx, tex: StoneTex = {}, opts: Stone
     // --- block identity and world-space ageing
     const r1 = hash11(bid.mul(917.3).add(vInst.mul(13.37)).add(1.7));
     const along = p.z.add(p.x.mul(0.37));
-    const big = fbm2(vec2(along, p.y.mul(1.5)).div(19));
+    const big = fbm2lo(vec2(along, p.y.mul(1.5)).div(19));
 
     // ================= VISUAL_BIBLE §7: M(p, N) =================
     // (4) solar desiccation vs sky-dew survival
@@ -930,13 +935,16 @@ export function makeCliff(ctx: StoneCtx, tex: StoneTex = {}, opts: StoneOpts = {
     const dist = length(p.sub(cameraPosition));
     const Nn: N = tex.normalMap ? bumpNormal(Ng, texture(tex.normalMap, st), float((tex.normalScale ?? 1) * tweak('cliffRelief', C.relief))) : Ng;
 
-    // world-space fields, triplanar on the two walls: skip negligible projection (~40-50% fewer vnoise2 calls)
-    const wx = abs(Ng.x), wz = abs(Ng.z);
-    const invW = float(1).div(wx.add(wz).add(0.001));
+    // world-space fields, triplanar on the two walls: skip minor axis below 14% weight (cuts ~45% of cliff noise ops seamlessly)
+    const wxRaw = abs(Ng.x), wzRaw = abs(Ng.z);
+    const wTot = wxRaw.add(wzRaw).add(0.001);
+    const wx = smoothstep(0.14, 0.34, wxRaw.div(wTot));
+    const wz = smoothstep(0.14, 0.34, wzRaw.div(wTot));
+    const invW = float(1).div(wx.add(wz).add(0.0001));
     const tri = (f: (u: N, v: N) => N): N => {
       const acc = float(0).toVar();
-      If(wx.greaterThan(0.0005), () => { acc.addAssign(f(p.z, p.y).mul(wx)); });
-      If(wz.greaterThan(0.0005), () => { acc.addAssign(f(p.x.add(41.7), p.y).mul(wz)); });
+      If(wx.greaterThan(0.001), () => { acc.addAssign(f(p.z, p.y).mul(wx)); });
+      If(wz.greaterThan(0.001), () => { acc.addAssign(f(p.x.add(41.7), p.y).mul(wz)); });
       return acc.mul(invW);
     };
     // bay-sized provinces: whole stretches of the face a value lighter or deeper

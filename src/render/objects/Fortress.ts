@@ -504,7 +504,7 @@ export class Fortress {
       const cz = (c.chunk + 0.5) * CHUNK_Z;
       const dz = Math.abs(cz - camZ);
       const a = c.asset;
-      const maxD = a.startsWith('cliff') ? 1600 : (a.startsWith('wall') || a.startsWith('turret')) ? 950 : 700;
+      const maxD = a.startsWith('cliff') ? 1300 : (a.startsWith('wall') || a.startsWith('turret')) ? 760 : 640;
       const vis = dz <= maxD;
       for (const m of c.meshes) {
         if (m.count > 0) m.visible = vis;

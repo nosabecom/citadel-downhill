@@ -91,7 +91,8 @@ export class Game {
   /** Adaptive 120 FPS resolution governor state (disabled for ?shot= captures). */
   private quality: QualityPreset = 'auto';
   private showFps = false;
-  private emaMs = 8.33;
+  private emaMs = 16.67;
+  private fastFrameCount = 0;
   private govUpT = 0;
   private govDownT = 0;
   private govCooldown = 2.0;
@@ -144,7 +145,7 @@ export class Game {
     const initOpts = this.shot || this.quality === 'ultra'
       ? { msaa: 4, densityScale: 1 }
       : this.quality === 'performance'
-        ? { msaa: 1, densityScale: 0.22 }
+        ? { msaa: 1, densityScale: 0.25 }
         : {};
     await this.view.init(course, this.models, pines, initOpts);
     // Release raw GLTF model handles immediately so V8/Chromium can reclaim boot memory (Helium Memory Saver)
@@ -232,10 +233,12 @@ export class Game {
       this.view.setDensityScale(0.25);
       this.view.setRenderScale(0.7);
     } else if (this.view.isIntegratedGPU) {
-      // Mobile/integrated tile GPUs (e.g. Adreno X1-85 / Intel UHD): lush visuals with smart density & scale
-      this.view.setBaseDpr(1);
-      this.view.setDensityScale(0.32);
-      this.view.setRenderScale(0.7);
+      // Mobile/integrated tile GPUs (e.g. Qualcomm Adreno X1-85 on 2880x1920 @ 200% DPI):
+      // Stay inside on-chip GMEM (~<=2.75M px at 1x MSAA + FXAA 3.11 + FidelityFX CAS) for razor-sharp QHD+ visuals & high FPS.
+      const intCap = Math.min(1.5, Math.sqrt(2_750_000 / Math.max(1, innerWidth * innerHeight)));
+      this.view.setBaseDpr(Math.max(1, Math.min(Math.max(dpr, 1), intCap)));
+      this.view.setDensityScale(0.55);
+      this.view.setRenderScale(1);
     } else {
       // Discrete GPU Auto: native 4K HiDPI (or crisp 1.25x SSAA on 1080p/1440p displays, capped at 2160p height) + 120 FPS governor
       const cap4k = 2160 / Math.max(1, innerHeight);
@@ -268,19 +271,22 @@ export class Game {
   }
 
   /**
-   * Gentle 120 FPS (8.33 ms) adaptive resolution governor with hysteresis.
-   * Disabled on `?shot=` stills and in `ultra` preset.
+   * Gentle adaptive resolution governor with refresh-rate awareness and hysteresis.
+   * Targets 60 FPS on 60 Hz panels & integrated tile GPUs (never downscaling a locked 60 FPS image),
+   * and 120 FPS on high-refresh discrete setups. Disabled on `?shot=` stills and in `ultra` preset.
    */
   private updateGovernor(rawMs: number, dt: number) {
     if (this.shot || this.quality === 'ultra' || this.state === 'boot' || this.frozen || dt <= 0) return;
+    if (rawMs > 1.5 && rawMs < 13.0) this.fastFrameCount = Math.min(30, this.fastFrameCount + 1);
     if (rawMs > 0.5 && rawMs < 120) this.emaMs = this.emaMs * 0.92 + rawMs * 0.08;
     if (this.govCooldown > 0) { this.govCooldown -= dt; return; }
     const isPerf = this.quality === 'performance';
     const isInt = this.view.isIntegratedGPU;
-    const lo = isPerf ? 0.5 : isInt ? 0.55 : 0.75;
-    const hi = isPerf ? 0.9 : 1.0;
-    const downMs = isPerf ? 9.2 : isInt ? 11.5 : 9.4;
-    const upMs = isPerf ? 6.5 : isInt ? 7.8 : 6.8;
+    const highRefresh = this.fastFrameCount >= 12;
+    const lo = isPerf ? 0.55 : isInt ? 0.7 : 0.75;
+    const hi = isPerf ? 1.0 : 1.0;
+    const downMs = isPerf ? (highRefresh ? 9.5 : 18.0) : isInt ? 19.5 : (highRefresh ? 10.2 : 18.8);
+    const upMs = isPerf ? (highRefresh ? 7.5 : 16.9) : isInt ? 17.2 : (highRefresh ? 8.6 : 17.1);
     if (this.emaMs > downMs && this.view.renderScale > lo + 0.001) {
       this.govDownT += dt;
       this.govUpT = 0;

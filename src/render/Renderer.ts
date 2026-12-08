@@ -150,9 +150,10 @@ export class GameView {
       this.msaa = this.isIntegratedGPU ? 1 : POST.msaa;
     }
     this.highFidelity = this.msaa >= 4;
-    this.densityScale = opts.densityScale ?? (this.isIntegratedGPU ? 0.32 : 1);
+    this.densityScale = opts.densityScale ?? (this.isIntegratedGPU ? 0.55 : 1);
     const dynSize = this.highFidelity ? SHADOW.dynamicSize : 2048;
-    const citSize = this.highFidelity ? SHADOW.citadelSize : 2048;
+    // Citadel shadow is baked once at boot (0 ms/frame runtime cost) -> crisp 4K architectural shadows on every GPU
+    const citSize = SHADOW.citadelSize;
     const wideSize = this.highFidelity ? SHADOW.wideSize : 2048;
     this.dyn = new SunMap(dynSize, SHADOW.dynamicWidth, SHADOW.dynamicDepth, LAYER_CASTER);
     // Scale near contact biases with texel density (4096 -> 1.75 cm/texel cuts peter-panning in half)
@@ -169,7 +170,7 @@ export class GameView {
     this.course = course;
     this.syncWallCurve(course);
     this.terrainGPU = new TerrainGPU(course.hf);
-    this.trail = new TrailMap(this.highFidelity ? 1024 : 512);
+    this.trail = new TrailMap(1024);
     this.meadowCache = new MeadowCache();
     const sh = { terrain: this.terrainGPU, dyn: this.dyn, trail: this.trail, cache: this.meadowCache };
     this.terrain = new Terrain(sh);
@@ -177,9 +178,9 @@ export class GameView {
     this.meadow = new Meadow(sh, hasFirstInstance, this.densityScale, this.msaa);
     this.shells = new GrassShells(sh, this.msaa);
     this.meadow.group.add(this.shells.group);
-    const stoneCtx = { dyn: this.dyn, cit: this.cit, wide: this.wide };
+    const stoneCtx = { dyn: this.dyn, cit: this.cit, wide: this.wide, highFidelity: this.highFidelity };
     this.fortress = new Fortress(models, stoneCtx);
-    this.fortress.moss.windowScale = this.isIntegratedGPU || this.msaa < 4 ? 0.6 : 1;
+    this.fortress.moss.windowScale = this.isIntegratedGPU ? 0.65 : (this.msaa < 4 ? 0.6 : 1);
     this.citadel = new Citadel(models.citadel, stoneCtx);
     this.mountains = new Mountains(models.mountains);
     this.pineAssets = pines;
@@ -304,7 +305,9 @@ export class GameView {
 
   resize() {
     const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
-    const maxScale = Math.min(this.maxTexDim / w, this.maxTexDim / h);
+    // Keep integrated tile GPUs (Adreno X1-85) inside on-chip GMEM even if window resizes to fullscreen
+    const maxPxScale = this.isIntegratedGPU && this.msaa < 4 ? Math.sqrt(2_750_000 / Math.max(1, w * h)) : Infinity;
+    const maxScale = Math.min(this.maxTexDim / w, this.maxTexDim / h, maxPxScale);
     const eff = Math.max(0.5, Math.min(this.baseDpr * this.renderScale, maxScale));
     this.renderer.setPixelRatio(eff);
     this.renderer.setSize(w, h, false);
