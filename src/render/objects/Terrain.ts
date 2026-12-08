@@ -225,7 +225,7 @@ export class Terrain {
     m.positionNode = vec3(wxz.x, h, wxz.y);
     const Nt: N = varying(T.normalAt(wxz), 'vTerrainN');
     const mapV: N = varying(T.mapAt(wxz), 'vCourseMap');
-    const groundTaps = highFidelity ? SHADOW.groundTaps : 2;
+    const groundTaps = highFidelity ? SHADOW.groundTaps : 1;
     m.colorNode = Fn(() => {
       const p = positionWorld;
       const N = normalize(Nt);

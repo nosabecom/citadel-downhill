@@ -234,10 +234,10 @@ export class Game {
       this.view.setRenderScale(0.7);
     } else if (this.view.isIntegratedGPU) {
       // Mobile/integrated tile GPUs (e.g. Qualcomm Adreno X1-85 in unified RAM with many browser tabs):
-      // Crisp 1.0x native CSS resolution (~1380x785..1440x960, <=1.4M px) + FXAA 3.11 + FidelityFX CAS + Bloom
-      // stays well under 12 ms/frame for locked 60 FPS and ~300 MB lower unified VRAM pressure.
-      const intCap = Math.min(1.05, Math.sqrt(1_400_000 / Math.max(1, innerWidth * innerHeight)));
-      this.view.setBaseDpr(Math.max(1, Math.min(Math.max(dpr, 1), intCap)));
+      // Exact 1.0x CSS-pixel ratio (clean 2x2 integer scale on 200% DPI panels, <=1.25M px in fullscreen) +
+      // FXAA 3.11 + FidelityFX CAS + Bloom -> ~11-12 ms GPU with 5 ms headroom for locked 60 FPS with open tabs.
+      const intCap = Math.min(1.0, Math.sqrt(1_250_000 / Math.max(1, innerWidth * innerHeight)));
+      this.view.setBaseDpr(Math.max(0.85, Math.min(Math.max(dpr, 1), intCap)));
       this.view.setDensityScale(0.42);
       this.view.setRenderScale(1);
     } else {

@@ -308,8 +308,8 @@ export class GameView {
 
   resize() {
     const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
-    // Keep integrated tile GPUs (Adreno X1-85) inside ~1.40M px so 60 FPS stays locked even with many browser tabs
-    const maxPxScale = this.isIntegratedGPU && this.msaa < 4 ? Math.sqrt(1_400_000 / Math.max(1, w * h)) : Infinity;
+    // Keep integrated tile GPUs (Adreno X1-85) inside ~1.25M px so 60 FPS stays locked even in fullscreen with open tabs
+    const maxPxScale = this.isIntegratedGPU && this.msaa < 4 ? Math.sqrt(1_250_000 / Math.max(1, w * h)) : Infinity;
     const maxScale = Math.min(this.maxTexDim / w, this.maxTexDim / h, maxPxScale);
     const eff = Math.max(0.5, Math.min(this.baseDpr * this.renderScale, maxScale));
     this.renderer.setPixelRatio(eff);
@@ -321,9 +321,9 @@ export class GameView {
     this.pipeline.u.aspect.value = w / h;
   }
 
-  /** Set the base HiDPI / supersampling pixel ratio (1.0..2.5); clamped safely to WebGPU maxTextureDimension2D. */
+  /** Set the base HiDPI / supersampling pixel ratio (0.85..2.5); clamped safely to WebGPU maxTextureDimension2D. */
   setBaseDpr(dpr: number) {
-    const d = Math.round(Math.max(1, Math.min(2.5, dpr)) * 20) / 20;
+    const d = Math.round(Math.max(0.85, Math.min(2.5, dpr)) * 20) / 20;
     if (Math.abs(d - this.baseDpr) < 0.001) return;
     this.baseDpr = d;
     this.resize();

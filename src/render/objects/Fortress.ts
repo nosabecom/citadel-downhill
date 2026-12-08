@@ -680,8 +680,8 @@ export class Fortress {
       const cz = (c.chunk + 0.5) * CHUNK_Z;
       const dz = Math.abs(cz - camZ);
       const a = c.asset;
-      const maxD = a.startsWith('cliff') ? 900 : (a.startsWith('wall') || a.startsWith('turret')) ? 560 : 520;
-      const lodD = a.startsWith('cliff') ? 260 : 140;
+      const maxD = a.startsWith('cliff') ? 880 : (a.startsWith('wall') || a.startsWith('turret')) ? 540 : 500;
+      const lodD = a.startsWith('cliff') ? 200 : 115;
       const behind = lookingDownCourse && cz > camZ + 220;
       const vis = !behind && dz <= maxD;
       const useFar = vis && Boolean(c.farMeshes) && dz > lodD;
