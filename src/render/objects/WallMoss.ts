@@ -732,7 +732,7 @@ export class WallMoss {
       mesh.count = cMain;
       mesh.boundingSphere = bs;
       mesh.frustumCulled = true;
-      mesh.renderOrder = 0; // FrontSide moss cushions draw BEFORE Fortress (renderOrder=1) for Early-Z wall rejection!
+      mesh.renderOrder = -8; // FrontSide moss cushions draw BEFORE Fortress (renderOrder=-7) for Early-Z wall rejection!
       mesh.name = `WallMoss:cushion:lod${lod}`;
       e.cushionMesh = mesh;
       e.lod = lod;
@@ -755,7 +755,7 @@ export class WallMoss {
       mesh.count = dN;
       mesh.boundingSphere = sphereFromMatrices(dSrc.mats, dN, 1.8);
       mesh.frustumCulled = true;
-      mesh.renderOrder = 0;
+      mesh.renderOrder = -8;
       mesh.name = 'WallMoss:drape';
       e.drapeMesh = mesh;
       e.count.drape = dN;
@@ -780,7 +780,7 @@ export class WallMoss {
     mesh.count = tN;
     mesh.boundingSphere = sphereFromMatrices(tSrc.mats, tN, 0.8);
     mesh.frustumCulled = true;
-    mesh.renderOrder = 0;
+    mesh.renderOrder = -8;
     mesh.name = 'WallMoss:tuft';
     e.tuftMesh = mesh;
     e.count.tuft = tN;
@@ -811,7 +811,7 @@ export class WallMoss {
     mesh.count = cKids;
     mesh.boundingSphere = sphereFromMatrices(kidMats, cKids, 0.8);
     mesh.frustumCulled = true;
-    mesh.renderOrder = 0;
+    mesh.renderOrder = -8;
     mesh.name = `WallMoss:cushion:lod${lod}`;
     e.kidMesh = mesh;
     e.kidLod = kLod;

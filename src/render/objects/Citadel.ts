@@ -26,6 +26,7 @@ export class Citadel {
       const t = src as unknown as { map?: StoneTex['map']; normalMap?: StoneTex['normalMap']; normalScale?: { x: number } };
       m.material = stoneMaterialFor(src.name, ctx, false, { map: t.map ?? null, normalMap: t.normalMap ?? null, normalScale: t.normalScale?.x ?? 1 });
       m.layers.enable(LAYER_CITADEL);
+      m.renderOrder = 1;
       m.frustumCulled = true;
     });
     this.group.add(root);

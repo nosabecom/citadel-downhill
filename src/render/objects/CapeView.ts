@@ -436,7 +436,7 @@ export class CapeView {
       return c;
     })();
     this.mesh = new Mesh(this.geo, m);
-    this.mesh.renderOrder = -5;
+    this.mesh.renderOrder = -9;
     this.mesh.frustumCulled = false;
     this.mesh.name = 'cape';
     this.mesh.layers.enable(LAYER_CASTER);

@@ -2,8 +2,8 @@
 // height array. The near grid matches the sim's triangulation exactly. Carries the look alone beyond 180 m.
 import { BufferGeometry, Float32BufferAttribute, Uint32BufferAttribute, Mesh, MeshBasicNodeMaterial, Group, Sphere, Vector3, Vector4 } from 'three/webgpu';
 import {
-  Fn, uniform, positionLocal, positionWorld, cameraPosition, vec2, vec3, vec4, float, normalize, varying, mix, max, abs, smoothstep, Discard, If,
-  mrt, saturate, dot, select, length, floor, step, exp, sin,
+  Fn, uniform, positionLocal, positionWorld, cameraPosition, vec2, vec3, vec4, float, normalize, varying, mix, max, abs, smoothstep, If,
+  mrt, saturate, dot, select, length, floor, step, exp, sin, fwidth,
 } from 'three/tsl';
 import { MEADOW, CITADEL, SHADOW, SUN_DIR, EMBANK } from '../../config/look';
 import { col } from '../tsl/palette';
@@ -157,19 +157,26 @@ export class Terrain {
   readonly group = new Group();
   private lods: TerrainLod[] = [];
 
-  constructor(sh: GroundShading) {
-    const specs = [
-      { cells: 224, spacing: 1, inner: 0, grid: 4 },
-      { cells: 192, spacing: 4, inner: 224 / 2 - 2, grid: 4 },
-      { cells: 192, spacing: 16, inner: (192 * 4) / 2 - 8, grid: 2 },
-      { cells: 160, spacing: 64, inner: (192 * 16) / 2 - 32, grid: 2 },
-    ];
+  constructor(sh: GroundShading, highFidelity = true) {
+    const specs = highFidelity
+      ? [
+          { cells: 224, spacing: 1, inner: 0, grid: 4 },
+          { cells: 192, spacing: 4, inner: 224 / 2 - 2, grid: 4 },
+          { cells: 192, spacing: 16, inner: (192 * 4) / 2 - 8, grid: 2 },
+          { cells: 160, spacing: 64, inner: (192 * 16) / 2 - 32, grid: 2 },
+        ]
+      : [
+          { cells: 160, spacing: 1, inner: 0, grid: 4 },
+          { cells: 128, spacing: 4, inner: 160 / 2 - 2, grid: 4 },
+          { cells: 128, spacing: 16, inner: (128 * 4) / 2 - 8, grid: 2 },
+          { cells: 112, spacing: 64, inner: (128 * 16) / 2 - 32, grid: 2 },
+        ];
     let prevOffset: N = null;
     for (const s of specs) {
       const offset = uniform(new Vector3());
       const built = buildTiledGrid(s.cells, s.spacing, s.inner, s.grid);
       const sharedPos = new Float32BufferAttribute(built.pos, 3);
-      const mat = this.makeMaterial(sh, offset, s.inner, prevOffset, s.spacing);
+      const mat = this.makeMaterial(sh, offset, s.inner, prevOffset, s.spacing, highFidelity);
       const tiles: TerrainLod['tiles'] = [];
       for (let i = 0; i < built.tiles.length; i++) {
         const t = built.tiles[i];
@@ -188,7 +195,7 @@ export class Terrain {
     }
   }
 
-  private makeMaterial(sh: GroundShading, offset: N, inner: number, innerOffset: N, spacing: number) {
+  private makeMaterial(sh: GroundShading, offset: N, inner: number, innerOffset: N, spacing: number, highFidelity: boolean) {
     const m = new MeshBasicNodeMaterial();
     const T = sh.terrain;
     const cache = inner < 300 ? sh.cache : undefined;
@@ -205,21 +212,26 @@ export class Terrain {
       const inStep = wxz.x.greaterThan(wx.sub(0.5)).and(wxz.x.lessThan(stepCenter.add(spacing * 0.5 + 0.5))).and(lift.greaterThan(6));
       wxz = vec2(select(inStep, wx.sub(0.02), wxz.x), z);
     }
-    const h = T.heightAt(wxz);
+    let h: N = T.heightAt(wxz);
+    if (inner > 0) {
+      // Tuck overlap skirt smoothly underneath the finer inner LOD instead of fragment Discard():
+      // zero cracks, zero z-fighting, and keeps hardware Early-Z (LRZ) active on Adreno/tile GPUs!
+      const dIn = wxz.sub(innerOffset.xz);
+      const edgeD = max(abs(dIn.x), abs(dIn.y));
+      const skirt = smoothstep(float(inner), float(inner - spacing), edgeD);
+      h = h.sub(skirt.mul(spacing * 0.35 + 0.45));
+    }
     m.positionNode = vec3(wxz.x, h, wxz.y);
     const Nt: N = varying(T.normalAt(wxz), 'vTerrainN');
     const mapV: N = varying(T.mapAt(wxz), 'vCourseMap');
+    const groundTaps = highFidelity ? SHADOW.groundTaps : 2;
     m.colorNode = Fn(() => {
       const p = positionWorld;
-      if (inner > 0) {
-        const d = p.xz.sub(innerOffset.xz);
-        If(max(abs(d.x), abs(d.y)).lessThan(inner), () => { Discard(); });
-      }
       const N = normalize(Nt);
       const toCam = cameraPosition.sub(p);
       const dist = length(toCam);
       const V = toCam.div(max(dist, 0.001));
-      const vis = groundVis(sh, p, float(0.15));
+      const vis = groundVis(sh, p, float(0.15), groundTaps);
       const tone = meadowTone(p.xz);
       // Under the shell canopy this surface is its floor: forest-emerald dark, all but hidden.
       // Past the shells it is the canopy itself, as paint, lit by the same stands and swells.
@@ -247,8 +259,9 @@ export class Terrain {
       If(airK.greaterThan(0.001), () => {
         paint.assign(paint.add(col(MEADOW.gust).mul(MEADOW.gustGain).mul(windBand(p.xz)).mul(max(grazeOf(V, N), farK.mul(0.6))).mul(airK)));
       });
+      const openCov = float(1).sub(cover);
       if (inner < 240) {
-        If(dist.lessThan(220), () => {
+        If(openCov.greaterThan(0.02).and(dist.lessThan(220)), () => {
           const along = dot(p.xz, WIND_DIR), across = dot(p.xz, vec2(WIND_DIR.y.negate(), WIND_DIR.x));
           const warp = vnoise2(p.xz.div(9).add(vec2(2.2, 5.1))).sub(0.5).mul(6);
           const comb = vnoise2(vec2(across.add(warp).mul(2.9), along.mul(0.75))).mul(0.6).add(vnoise2(vec2(across.mul(0.9), along.mul(0.28)).add(31.7)).mul(0.4)).sub(0.5);
@@ -256,7 +269,6 @@ export class Terrain {
           paint.assign(paint.mul(float(1).add(saturate(comb.mul(2.2)).mul(0.12).mul(fineK)).sub(saturate(comb.mul(-2.2)).mul(0.1).mul(fineK))));
         });
       }
-      const openCov = float(1).sub(cover);
       If(openCov.greaterThan(0.001), () => {
         const gVal = float(0).toVar();
         if (cache) {
@@ -362,21 +374,26 @@ export class Terrain {
         }
         grassCol.assign(mix(grassCol, driftColor(dist, sk, dpv.y).mul(fl), dpv.x.mul(vis)));
       });
-      // stone causeway: the Citadel's limestone ramp
-      const stone = mapV.w;
-      // bands on the form, cast shadow multiplied in after, so the soft penumbra stays soft
-      const stoneLit = stepAA(float(0.3), ndl).mul(vis);
-      const sky = skyColorClamped(V.negate(), 2, 35);
-      const stoneShade = mix(col(CITADEL.shadowCore), sky, 0.6);
-      const stoneCol = mix(mix(stoneShade, col(CITADEL.limestoneHalf), stepAA(float(0.02), ndl).mul(vis).mul(0.4)), col(MEADOW.pathStone), stoneLit);
       // aerial: the far meadow pales into its own distance colour, the causeway into the sky;
       // in Endless, everything past ~250..565 m dissolves smoothly into sunlit horizon mist
       const viewDir = V.negate();
       const veil = endlessVeil(p);
       const grassBase = mix(farMeadowColor(viewDir), grassCol, hazeTransmit(p));
-      const grassFar = mix(grassBase, hazeColor(viewDir), veil);
-      const stoneFar = applyWorldAerial(stoneCol, p, float(1).sub(vis).mul(0.6));
-      return mix(grassFar, stoneFar, stone);
+      const outCol: N = mix(grassBase, hazeColor(viewDir), veil).toVar();
+      // stone causeway: only evaluate skyColorClamped + applyWorldAerial on the ~2% of terrain carrying stone
+      const stone = mapV.w;
+      const ndlW = max(fwidth(ndl), 1e-4);
+      If(stone.greaterThan(0.001), () => {
+        const stoneLit = smoothstep(float(0.3).sub(ndlW), float(0.3).add(ndlW), ndl).mul(vis);
+        const stoneHalf = smoothstep(float(0.02).sub(ndlW), float(0.02).add(ndlW), ndl).mul(vis);
+        const sky = skyColorClamped(viewDir, 2, 35);
+        const stoneShade = mix(col(CITADEL.shadowCore), sky, 0.6);
+        const stoneCol = mix(mix(stoneShade, col(CITADEL.limestoneHalf), stoneHalf.mul(0.4)), col(MEADOW.pathStone), stoneLit);
+        const stoneFar = applyWorldAerial(stoneCol, p, float(1).sub(vis).mul(0.6));
+        outCol.assign(mix(outCol, stoneFar, stone));
+      });
+      void stepAA;
+      return outCol;
     })();
     m.mrtNode = mrt({ gbuf: vec4(positionWorld.sub(cameraPosition), 1) });
     return m;

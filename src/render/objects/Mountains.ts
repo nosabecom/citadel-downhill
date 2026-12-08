@@ -38,30 +38,35 @@ const keep = (len: number, fp: N): N => saturate(float(len).div(fp).sub(ALPINE.f
  * Relief height (m) and snow-edge noise (-0.5..0.5) on one face plane: `u` runs along the strike,
  * `v` is height. Gullies are stretched down the fall line; strata are tilted ledges.
  */
-function facePlane(u: N, v: N, fp: N, seed: number): [N, N] {
+function facePlane(u: N, v: N, fp: N, seed: number, highFidelity: boolean): [N, N] {
   const S = ALPINE.strataLen, R = ALPINE.reliefLen;
-  const warp = vnoise2(vec2(u.div(R * 0.9), v.div(R * 0.6)).add(seed)).sub(0.5).mul(2.6)
-    .add(vnoise2(vec2(u.div(S * 2.3), v.div(S * 1.1)).add(seed + 3.3)).sub(0.5).mul(0.9));
+  let warp: N = vnoise2(vec2(u.div(R * 0.9), v.div(R * 0.6)).add(seed)).sub(0.5).mul(2.6);
+  if (highFidelity) {
+    warp = warp.add(vnoise2(vec2(u.div(S * 2.3), v.div(S * 1.1)).add(seed + 3.3)).sub(0.5).mul(0.9));
+  }
   // strata: soft ledges tilted 35% across the face and broken by the warp, so they never run level
   const s = fract(v.add(u.mul(0.35)).div(S).add(warp));
   const ledge = smoothstep(0.0, 0.75, s).sub(smoothstep(0.8, 1.0, s)).mul(S * 0.04).mul(keep(S * 1.5, fp));
-  // erosion: four octaves of fall-line streaks
+  // erosion: fall-line streaks (4 octaves high-fidelity, 2 octaves tile GPU)
   let h: N = float(0);
   let amp = R * 0.11, len = R;
-  for (let o = 0; o < 4; o++) {
+  const octs = highFidelity ? 4 : 2;
+  for (let o = 0; o < octs; o++) {
     const n = vnoise2(vec2(u.div(len), v.div(len * 2.4)).add(seed + o * 7.3));
     h = h.add(n.sub(0.5).mul(amp).mul(keep(len, fp)));
     amp *= 0.5; len /= 2.15;
   }
   // snow edge noise: ragged ribs, faded the same way so a far snowline is still clean
   const [a, b, c] = ALPINE.snowNoise;
-  const e = vnoise2(vec2(u.div(a), v.div(a * 2.4)).add(seed + 40)).sub(0.5).mul(keep(a, fp))
-    .add(vnoise2(vec2(u.div(b), v.div(b * 3.2)).add(seed + 51)).sub(0.5).mul(0.3).mul(keep(b, fp)))
-    .add(vnoise2(vec2(u.div(c), v.div(c * 3.4)).add(seed + 63)).sub(0.5).mul(0.14).mul(keep(c, fp)));
+  let e: N = vnoise2(vec2(u.div(a), v.div(a * 2.4)).add(seed + 40)).sub(0.5).mul(keep(a, fp))
+    .add(vnoise2(vec2(u.div(b), v.div(b * 3.2)).add(seed + 51)).sub(0.5).mul(0.3).mul(keep(b, fp)));
+  if (highFidelity) {
+    e = e.add(vnoise2(vec2(u.div(c), v.div(c * 3.4)).add(seed + 63)).sub(0.5).mul(0.14).mul(keep(c, fp)));
+  }
   return [h.add(ledge), e];
 }
 
-function alpineMaterial(map: Texture | null, normalMap: Texture | null, normalScale: number) {
+function alpineMaterial(map: Texture | null, normalMap: Texture | null, normalScale: number, highFidelity: boolean) {
   const m = new MeshBasicNodeMaterial();
   m.name = 'Alpine_Mountain';
   m.side = DoubleSide;
@@ -107,8 +112,8 @@ function alpineMaterial(map: Texture | null, normalMap: Texture | null, normalSc
     const nl: N = normalize(vNl);
     const wx = abs(nl.x), wz = abs(nl.z);
     const wSum = max(wx.add(wz), 1e-3);
-    const [hA, eA] = facePlane(vLocal.y.add(instShift), vH, fp, 1.7); // faces looking along local x
-    const [hB, eB] = facePlane(vLocal.x.sub(instShift), vH, fp, 9.1); // faces looking along local z
+    const [hA, eA] = facePlane(vLocal.y.add(instShift), vH, fp, 1.7, highFidelity); // faces looking along local x
+    const [hB, eB] = facePlane(vLocal.x.sub(instShift), vH, fp, 9.1, highFidelity); // faces looking along local z
     const smooth = smoothstep(0.35, 0.8, color.y);
     const h: N = hA.mul(wx).add(hB.mul(wz)).div(wSum).mul(ALPINE.relief).mul(float(1).sub(smooth.mul(0.85)));
     const edge: N = eA.mul(wx).add(eB.mul(wz)).div(wSum);
@@ -128,10 +133,14 @@ function alpineMaterial(map: Texture | null, normalMap: Texture | null, normalSc
     const baked = max(smoothstep(0.25, 0.75, color.y), smoothstep(0.5, 0.82, albSoft));
     // snow load: whole faces differ, one carries a broad apron, the next is mostly bare rock
     const loadP: N = vec2(vLocal.x.add(instShift), vLocal.y.sub(instShift.mul(0.6))).div(ALPINE.snowLoadLen);
-    const load = vnoise2(loadP.add(vec2(5.3, 1.9))).mul(0.7).add(vnoise2(loadP.mul(2.3).add(vec2(17.1, 3.3))).mul(0.3));
+    const load = highFidelity
+      ? vnoise2(loadP.add(vec2(5.3, 1.9))).mul(0.7).add(vnoise2(loadP.mul(2.3).add(vec2(17.1, 3.3))).mul(0.3))
+      : vnoise2(loadP.add(vec2(5.3, 1.9)));
     // couloirs: above the snowline snow lies in the gullies (low cavity) and streams down the fall line
-    const fall = vnoise2(vec2(vLocal.x.add(vLocal.y.mul(0.6)).add(instShift).mul(0.021), vH.mul(0.0035)).add(vec2(3.1, 7.7))).mul(0.6)
-      .add(vnoise2(vec2(vLocal.x.sub(vLocal.y).mul(0.058), vH.mul(0.009)).add(vec2(11.9, 1.3))).mul(0.4));
+    const fall = highFidelity
+      ? vnoise2(vec2(vLocal.x.add(vLocal.y.mul(0.6)).add(instShift).mul(0.021), vH.mul(0.0035)).add(vec2(3.1, 7.7))).mul(0.6)
+          .add(vnoise2(vec2(vLocal.x.sub(vLocal.y).mul(0.058), vH.mul(0.009)).add(vec2(11.9, 1.3))).mul(0.4))
+      : vnoise2(vec2(vLocal.x.add(vLocal.y.mul(0.6)).add(instShift).mul(0.021), vH.mul(0.0035)).add(vec2(3.1, 7.7)));
     const line = smoothstep(0.3, 0.6, hN.add(fall.sub(0.5).mul(0.3)));
     const gully = smoothstep(0.48, 0.66, fall.add(float(1).sub(cav).mul(0.18))).mul(line);
     // ledges and gentler slopes hold snow, sheer walls shed it
@@ -196,7 +205,7 @@ export class Mountains {
   private base = new Matrix4();
   private far = new Matrix4();
 
-  constructor(gltf: GLTF | undefined) {
+  constructor(gltf: GLTF | undefined, highFidelity = true) {
     this.group.name = 'Mountains';
     let src: Mesh | null = null;
     gltf?.scene.traverse((o) => { if (!src && (o as Mesh).isMesh) src = o as Mesh; });
@@ -206,8 +215,9 @@ export class Mountains {
     const mat = (Array.isArray(s.material) ? s.material[0] : s.material) as Material;
     const t = mat as unknown as { map?: Texture | null; normalMap?: Texture | null; normalScale?: { x: number } };
     const geo = s.geometry as BufferGeometry;
-    const mesh = new InstancedMesh(geo, alpineMaterial(t.map ?? null, t.normalMap ?? null, (t.normalScale?.x ?? 1) * 0.6), 2 + ALPINE.back.length);
+    const mesh = new InstancedMesh(geo, alpineMaterial(t.map ?? null, t.normalMap ?? null, (t.normalScale?.x ?? 1) * 0.6, highFidelity), 2 + ALPINE.back.length);
     mesh.name = 'alpine_range';
+    mesh.renderOrder = 1;
     mesh.frustumCulled = false;
     this.mesh = mesh;
     this.group.add(mesh);

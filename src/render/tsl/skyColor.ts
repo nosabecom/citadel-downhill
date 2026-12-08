@@ -2,12 +2,12 @@
 // 13-stop LUT, interpolated in sRGB with monotone cubic, converted to linear, indexed by sqrt(e/90).
 import { DataTexture, RGBAFormat, HalfFloatType, LinearFilter, ClampToEdgeWrapping, DataUtils } from 'three/webgpu';
 import {
-  Fn, texture, vec2, vec3, float, uniform, asin, clamp, sqrt, saturate, atan, smoothstep, mix, fwidth, abs, max, min, normalize, dot, pow,
+  Fn, texture, vec2, vec3, float, uniform, asin, clamp, sqrt, saturate, atan, smoothstep, mix, fwidth, abs, max, min, normalize, dot, pow, If,
 } from 'three/tsl';
 import { SKY, SKY_STOPS, SUN_COLOR, SUN_DIR } from '../../config/look';
 import { monotoneCubic, hexToRgb, srgbToLinear } from '../../core/math';
 import { col } from './palette';
-import { fbm2 } from './noise';
+import { fbm2, fbm2lo } from './noise';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type N = any;
@@ -45,12 +45,12 @@ const RAD2DEG = 180 / Math.PI;
 /** Elevation in degrees of a unit direction. */
 export const elevDeg = Fn(([dir]: [N]) => asin(clamp(dir.y, -1, 1)).mul(RAD2DEG));
 
-/** Pure gradient sky colour (linear). */
+/** Pure gradient sky colour (linear). Explicit level(0) keeps 1D LUT uniform-safe inside branches. */
 export const skyColor = Fn(([dir]: [N]) => {
   const e = elevDeg(dir);
   const t = sqrt(saturate(e.div(90)));
   const u = t.mul((SKY.lutSize - 1) / SKY.lutSize).add(0.5 / SKY.lutSize);
-  return texture(skyLut, vec2(u, 0.5)).rgb;
+  return vec3((texture(skyLut, vec2(u, 0.5)) as N).level(float(0)).rgb);
 });
 
 /** Sky colour with the elevation clamped to a window (stone shadow fill). */
@@ -58,7 +58,7 @@ export const skyColorClamped = Fn(([dir, lo, hi]: [N, N, N]) => {
   const e = clamp(elevDeg(dir), lo, hi);
   const t = sqrt(saturate(e.div(90)));
   const u = t.mul((SKY.lutSize - 1) / SKY.lutSize).add(0.5 / SKY.lutSize);
-  return texture(skyLut, vec2(u, 0.5)).rgb;
+  return vec3((texture(skyLut, vec2(u, 0.5)) as N).level(float(0)).rgb);
 });
 
 /**
@@ -91,17 +91,20 @@ export const skyBackground = Fn(([dirIn]: [N]) => {
   const sunAureole = pow(sunCos, 24).mul(0.085).add(pow(sunCos, 180).mul(0.22)).mul(aboveHoriz);
   baseCol.addAssign(col(SUN_COLOR).mul(sunAureole));
 
-  // cirrus: long alpine brush strokes with fine wispy filaments, never behind the Citadel
-  const cq = vec2(phi.mul(1.15).add(skyUniforms.time.mul(SKY.cirrusDrift)), e.mul(0.55));
-  const cDetail = fbm2(cq.mul(vec2(2.6, 3.2)).add(vec2(7.3, 1.9))).sub(0.5).mul(0.14);
-  const cmask = smoothstep(0.6, 0.78, fbm2(cq).add(cDetail))
-    .mul(smoothstep(SKY.cirrusElev[0], SKY.cirrusElev[0] + 1.5, e))
+  // cirrus: long alpine brush strokes with fine wispy filaments, never behind the Citadel;
+  // gate fbm2 strictly inside the visible sky band so ~75% of sky & below-horizon pixels skip all cirrus noise.
+  const cirrusGate = smoothstep(SKY.cirrusElev[0], SKY.cirrusElev[0] + 1.5, e)
     .mul(float(1).sub(smoothstep(SKY.cirrusElev[1] - 2.5, SKY.cirrusElev[1], e)))
     .mul(valley)
     .mul(smoothstep(0.21, 0.32, abs(phi.sub(caz))));
-  const under = smoothstep(0.66, 0.8, fbm2(cq.add(vec2(0, 0.35))));
-  const cirrusCol = mix(col(SKY.cirrusUnder), col(SKY.cirrus), under);
-  baseCol.assign(mix(baseCol, cirrusCol, cmask.mul(SKY.cirrusOpacity)));
+  If(cirrusGate.greaterThan(0.001), () => {
+    const cq = vec2(phi.mul(1.15).add(skyUniforms.time.mul(SKY.cirrusDrift)), e.mul(0.55));
+    const cDetail = fbm2lo(cq.mul(vec2(2.6, 3.2)).add(vec2(7.3, 1.9))).sub(0.5).mul(0.14);
+    const cmask = smoothstep(0.6, 0.78, fbm2(cq).add(cDetail)).mul(cirrusGate);
+    const under = smoothstep(0.66, 0.8, fbm2lo(cq.add(vec2(0, 0.35))));
+    const cirrusCol = mix(col(SKY.cirrusUnder), col(SKY.cirrus), under);
+    baseCol.assign(mix(baseCol, cirrusCol, cmask.mul(SKY.cirrusOpacity)));
+  });
 
   // everything below the horizon line is valley floor, never bare haze: pale where it is far,
   // deepening to plain sunlit meadow where a near crest cuts across it

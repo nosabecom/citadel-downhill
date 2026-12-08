@@ -482,8 +482,9 @@ export class Fortress {
         const geo = chunkGeometry(pr.geo, idsArr);
         const mesh = new InstancedMesh(geo, this.material(pr, b.alabaster), cap);
         mesh.name = `${b.asset}:${pr.mat}${b.alabaster ? ':alabaster' : ''}`;
-        // Draw after FrontSide WallMoss (renderOrder=0) so hardware Early-Z rejects wall stone hidden behind thick moss!
-        mesh.renderOrder = 1;
+        // Draw right after FrontSide WallMoss (-8) and BEFORE Meadow (-6..-1), Terrain (0), Shells (2) & Pines (3)
+        // so the massive opaque cliff & rampart rejects all occluded meadow/terrain/horizon pixels via hardware Early-Z!
+        mesh.renderOrder = -7;
         this.group.add(mesh);
         this.meshes.push(mesh);
         created.push(mesh);
@@ -504,7 +505,7 @@ export class Fortress {
       const cz = (c.chunk + 0.5) * CHUNK_Z;
       const dz = Math.abs(cz - camZ);
       const a = c.asset;
-      const maxD = a.startsWith('cliff') ? 1300 : (a.startsWith('wall') || a.startsWith('turret')) ? 760 : 640;
+      const maxD = a.startsWith('cliff') ? 1050 : (a.startsWith('wall') || a.startsWith('turret')) ? 680 : 600;
       const vis = dz <= maxD;
       for (const m of c.meshes) {
         if (m.count > 0) m.visible = vis;

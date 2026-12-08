@@ -918,7 +918,7 @@ export function makeWallMoss(ctx: StoneCtx, form: 'cushion' | 'drape' | 'tuft' |
 export function makeCliff(ctx: StoneCtx, tex: StoneTex = {}, opts: StoneOpts = {}) {
   const m = new MeshBasicNodeMaterial();
   m.name = 'Cliff_Basalt';
-  void ctx;
+  const hf = ctx.highFidelity !== false;
   const C = CLIFF_LOOK;
   const img = tex.map?.image as { width?: number } | undefined;
   const baked = !!(tex.map && img && (img.width ?? 0) >= 1024);
@@ -948,10 +948,14 @@ export function makeCliff(ctx: StoneCtx, tex: StoneTex = {}, opts: StoneOpts = {
       return acc.mul(invW);
     };
     // bay-sized provinces: whole stretches of the face a value lighter or deeper
-    const province = tri((u, v) => fbm2lo(vec2(u.mul(0.019), v.mul(0.013)).add(vec2(9.1, 2.7))));
+    const province = hf
+      ? tri((u, v) => fbm2lo(vec2(u.mul(0.019), v.mul(0.013)).add(vec2(9.1, 2.7))))
+      : tri((u, v) => vnoise2(vec2(u.mul(0.019), v.mul(0.013)).add(vec2(9.1, 2.7))));
     // palette-knife strokes: a metre or two wide, tens of metres tall, wandering a little off vertical
-    const stroke = tri((u, v) => vnoise2(vec2(u.mul(0.62).add(v.mul(0.035)), v.mul(0.028))).mul(0.6)
-      .add(vnoise2(vec2(u.mul(1.7).sub(v.mul(0.05)), v.mul(0.07)).add(5.5)).mul(0.4))).sub(0.5);
+    const stroke = (hf
+      ? tri((u, v) => vnoise2(vec2(u.mul(0.62).add(v.mul(0.035)), v.mul(0.028))).mul(0.6)
+          .add(vnoise2(vec2(u.mul(1.7).sub(v.mul(0.05)), v.mul(0.07)).add(5.5)).mul(0.4)))
+      : tri((u, v) => vnoise2(vec2(u.mul(0.62).add(v.mul(0.035)), v.mul(0.028))))).sub(0.5);
 
     // baked pigment: which planes the bake found sky-lit, and the crack lines drawn through them
     let broad: N, crack: N;
@@ -1012,12 +1016,19 @@ export function makeCliff(ctx: StoneCtx, tex: StoneTex = {}, opts: StoneOpts = {
     // columns), spreads in colonies over the damp bays and hangs below ledges in short torn tongues.
     const up = max(smoothstep(0.45, 0.88, color.z), smoothstep(0.5, 0.82, Ng.y));
     const seam = float(1).sub(smoothstep(C.jointAo[0], C.jointAo[1], ao));
-    const damp = tri((u, v) => fbm2lo(vec2(u, v).div(C.dampLen).add(vec2(31.7, 6.3))));
+    const qCliff: N = vec2(select(wx.greaterThan(wz), p.z, p.x.add(41.7)), p.y);
+    const damp = hf
+      ? tri((u, v) => fbm2lo(vec2(u, v).div(C.dampLen).add(vec2(31.7, 6.3))))
+      : vnoise2(qCliff.div(C.dampLen).add(vec2(31.7, 6.3)));
     const wet = smoothstep(C.dampAt[0], C.dampAt[1], damp);
-    const colony = tri((u, v) => vnoise2(vec2(u, v).div(C.colonyLen[0]).add(vec2(7.7, 3.1))).mul(0.58)
-      .add(vnoise2(vec2(u, v).div(C.colonyLen[1]).add(11.3)).mul(0.42)));
-    const tongue = tri((u, v) => vnoise2(vec2(u.div(C.tongue[0]), v.div(C.tongue[1])).add(61.3)).mul(0.6)
-      .add(vnoise2(vec2(u.div(C.tongue[0] * 0.36).add(3.9), v.div(C.tongue[1] * 0.3))).mul(0.4)));
+    const colony = hf
+      ? tri((u, v) => vnoise2(vec2(u, v).div(C.colonyLen[0]).add(vec2(7.7, 3.1))).mul(0.58)
+          .add(vnoise2(vec2(u, v).div(C.colonyLen[1]).add(11.3)).mul(0.42)))
+      : vnoise2(qCliff.div(C.colonyLen[0]).add(vec2(7.7, 3.1)));
+    const tongue = hf
+      ? tri((u, v) => vnoise2(vec2(u.div(C.tongue[0]), v.div(C.tongue[1])).add(61.3)).mul(0.6)
+          .add(vnoise2(vec2(u.div(C.tongue[0] * 0.36).add(3.9), v.div(C.tongue[1] * 0.3))).mul(0.4)))
+      : vnoise2(vec2(qCliff.x.div(C.tongue[0]), qCliff.y.div(C.tongue[1])).add(61.3));
     const Gw = C.grow;
     const growthBase = up.mul(Gw.ledge)
       .add(seam.mul(Gw.joint).mul(wet.mul(0.75).add(0.25)))

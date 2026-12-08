@@ -286,7 +286,7 @@ export class RiderView {
         const small = (m.geometry.boundingSphere?.radius ?? 1) < 0.085;
         if (!/MetalAlloy|DarkTrim/.test(mat.name) && !strands && !small) m.layers.enable(LAYER_CASTER);
         m.frustumCulled = false;
-        if (!shared.transparent) m.renderOrder = -5;
+        if (!shared.transparent) m.renderOrder = -9;
         this.meshes.push(m);
         if ((m as SkinnedMesh).isSkinnedMesh) (m as SkinnedMesh).frustumCulled = false;
       }

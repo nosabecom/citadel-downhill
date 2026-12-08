@@ -17,7 +17,7 @@ import {
 } from 'three/webgpu';
 import {
   Fn, attribute, cameraPosition, normalize, saturate, mix, float, vec2, vec3, vec4, dot, max, min, abs, floor, cross, cos, sin, length, clamp,
-  smoothstep, texture, textureLoad, ivec2, varying, select, log2, screenSize, positionWorld, fwidth, fract, exp2,
+  smoothstep, texture, textureLoad, ivec2, varying, select, log2, screenSize, positionWorld, fwidth, fract, exp2, If,
 } from 'three/tsl';
 import { SUN_COLOR } from '../../config/look';
 import { PINES } from '../../config/horizonLook';
@@ -159,17 +159,26 @@ export class PineForest {
   readonly group = new Group();
   readonly mesh: Mesh | null = null;
   readonly copses: number = 0;
+  private highFidelity = true;
 
-  constructor(assets: PineAssets | null, terrain: TerrainGPU) {
+  constructor(assets: PineAssets | null, terrain: TerrainGPU, highFidelity = true) {
     this.group.name = 'PineForest';
+    this.highFidelity = highFidelity;
     if (!assets) return;
+    if (!highFidelity) {
+      // Every PineForest atlas read uses explicit .level(lod) where 16x aniso adds sampler overhead with zero benefit
+      assets.albedo.anisotropy = 1;
+      assets.geometry.anisotropy = 1;
+      assets.albedo.needsUpdate = true;
+      assets.geometry.needsUpdate = true;
+    }
     const { data } = assets;
     const inst = scatter(PINES.count);
     this.copses = inst.length / 4;
     const geo = stripGeometry(data);
     geo.setAttribute('copse', new InstancedBufferAttribute(inst, 4));
     geo.instanceCount = this.copses;
-    const mesh = new Mesh(geo as unknown as BufferGeometry, this.material(assets, terrain));
+    const mesh = new Mesh(geo as unknown as BufferGeometry, this.material(assets, terrain, highFidelity));
     mesh.frustumCulled = false;
     mesh.renderOrder = 3;
     mesh.name = 'pine-forest';
@@ -179,10 +188,10 @@ export class PineForest {
 
   /** The forest stands on whichever terrain is current (Descent or the Endless window). */
   setTerrain(assets: PineAssets | null, terrain: TerrainGPU) {
-    if (this.mesh && assets) this.mesh.material = this.material(assets, terrain);
+    if (this.mesh && assets) this.mesh.material = this.material(assets, terrain, this.highFidelity);
   }
 
-  private material(assets: PineAssets, T: TerrainGPU) {
+  private material(assets: PineAssets, T: TerrainGPU, highFidelity = true) {
     const { albedo, geometry, data } = assets;
     const GRID = data.grid[0], CELL = data.cell_px, ATLAS = data.atlas_px[0];
     const WIDTH = data.width, RADIUS = data.radius;
@@ -227,12 +236,22 @@ export class PineForest {
     const ij: N = min(floor(g), float(GRID - 2));
     const stw: N = g.sub(ij);
     const lower = stw.x.add(stw.y).lessThanEqual(1);
-    const w0 = select(lower, float(1).sub(stw.x).sub(stw.y), stw.x.add(stw.y).sub(1));
-    const w1 = select(lower, stw.x, float(1).sub(stw.x));
-    const w2 = select(lower, stw.y, float(1).sub(stw.y));
-    const t0: N = select(lower, ij, ij.add(1));
-    const t1: N = select(lower, ij.add(vec2(1, 0)), ij.add(vec2(0, 1)));
-    const t2: N = select(lower, ij.add(vec2(0, 1)), ij.add(vec2(1, 0)));
+    const w0Raw = select(lower, float(1).sub(stw.x).sub(stw.y), stw.x.add(stw.y).sub(1));
+    const w1Raw = select(lower, stw.x, float(1).sub(stw.x));
+    const w2Raw = select(lower, stw.y, float(1).sub(stw.y));
+    const t0Raw: N = select(lower, ij, ij.add(1));
+    const t1Raw: N = select(lower, ij.add(vec2(1, 0)), ij.add(vec2(0, 1)));
+    const t2Raw: N = select(lower, ij.add(vec2(0, 1)), ij.add(vec2(1, 0)));
+    // Sort so slot 0 always carries the dominant octahedral view (and slot 1 the runner-up)
+    const swap01 = w1Raw.greaterThan(w0Raw);
+    const w0a = select(swap01, w1Raw, w0Raw), t0a: N = select(swap01, t1Raw, t0Raw);
+    const w1a = select(swap01, w0Raw, w1Raw), t1a: N = select(swap01, t0Raw, t1Raw);
+    const swap02 = w2Raw.greaterThan(w0a);
+    const w0 = select(swap02, w2Raw, w0a), t0: N = select(swap02, t2Raw, t0a);
+    const w2a = select(swap02, w0a, w2Raw), t2a: N = select(swap02, t0a, t2Raw);
+    const swap12 = w2a.greaterThan(w1a);
+    const w1 = select(swap12, w2a, w1a), t1: N = select(swap12, t2a, t1a);
+    const w2 = select(swap12, w1a, w2a), t2: N = select(swap12, t1a, t2a);
 
     const vOut: N = varying(vec4(out, dist), 'vPineOut');
     const vW: N = varying(vec3(w0, w1, w2), 'vPineW');
@@ -268,7 +287,8 @@ export class PineForest {
       const dense: N = float(0).toVar();
       const tiles: N[] = [vT01.xy, vT01.zw, vT2.xy];
       const weights: N[] = [vW.x, vW.y, vW.z];
-      for (let k = 0; k < 3; k++) {
+      const parallaxSteps = highFidelity ? 2 : 1;
+      const sampleCapture = (k: number, doCrown: boolean, wk: N) => {
         const tile: N = floor(tiles[k].add(0.5));
         // capture basis, decoded from its grid node (matches the baked table to 1e-15)
         const a = tile.x.mul(2 / (GRID - 1)).sub(1), b = tile.y.mul(2 / (GRID - 1)).sub(1);
@@ -281,7 +301,7 @@ export class PineForest {
         const centerDepth = dot(pl, vo);
         const origin: N = tile.mul(CELL);
         let st: N = base;
-        for (let i = 0; i < 2; i++) {
+        for (let i = 0; i < parallaxSteps; i++) {
           const texel: N = clamp(floor(st.mul(CELL)), 0, CELL - 1).add(origin);
           const depth = textureLoad(geometry, ivec2(texel.x as N, texel.y as N)).a;
           st = base.add(slope.mul(float(1).sub(depth.mul(2)).mul(RADIUS).sub(centerDepth)));
@@ -290,15 +310,28 @@ export class PineForest {
         const p: N = origin.add(clamp(st.mul(CELL), 0.5, CELL - 0.5)).div(ATLAS);
         const c: N = (texture(albedo, p) as N).level(lod);
         const n: N = (texture(geometry, p) as N).level(lod).xyz.mul(2).sub(1);
-        const w: N = weights[k].mul(c.a).mul(inside);
+        const w: N = wk.mul(c.a).mul(inside);
         acc.addAssign(vec4(c.rgb.mul(w), w));
         nrm.addAssign(n.mul(w));
-        // coverage gradient (cell x right, cell y down) -> outward crown lean in copse space
-        const a0: N = (texture(albedo, p) as N).level(lodC).a;
-        const gx: N = (texture(albedo, p.add(vec2(step, 0))) as N).level(lodC).a.sub(a0);
-        const gy: N = (texture(albedo, p.add(vec2(0, step))) as N).level(lodC).a.sub(a0);
-        dense.addAssign(a0.mul(weights[k]));
-        crown.addAssign(vo.mul(0.28).add(vr.mul(gx.negate().mul(5.5))).add(vu.mul(gy.mul(4.0))).add(vec3(0, 0.22, 0)).mul(weights[k]));
+        if (doCrown) {
+          // coverage gradient (cell x right, cell y down) -> outward crown lean in copse space
+          const a0: N = (texture(albedo, p) as N).level(lodC).a;
+          const gx: N = (texture(albedo, p.add(vec2(step, 0))) as N).level(lodC).a.sub(a0);
+          const gy: N = (texture(albedo, p.add(vec2(0, step))) as N).level(lodC).a.sub(a0);
+          const cw: N = highFidelity ? wk : float(1);
+          dense.addAssign(a0.mul(cw));
+          crown.addAssign(vo.mul(0.28).add(vr.mul(gx.negate().mul(5.5))).add(vu.mul(gy.mul(4.0))).add(vec3(0, 0.22, 0)).mul(cw));
+        }
+      };
+      if (highFidelity) {
+        for (let k = 0; k < 3; k++) sampleCapture(k, true, weights[k]);
+      } else {
+        // Tile GPUs: always sample dominant view (with crown gradient once); blend runner-up only when near & significant
+        const useSecond: N = weights[1].greaterThan(0.16).and(cardPx.greaterThan(26));
+        const w0Norm: N = select(useSecond, weights[0].div(max(weights[0].add(weights[1]), 1e-4)), float(1));
+        const w1Norm: N = select(useSecond, weights[1].div(max(weights[0].add(weights[1]), 1e-4)), float(0));
+        sampleCapture(0, true, w0Norm);
+        If(useSecond, () => { sampleCapture(1, false, w1Norm); });
       }
       const alb: N = acc.rgb.div(max(acc.a, 1e-4));
       const nBake: N = normalize(nrm.add(vec3(0, 1e-4, 0)));
@@ -317,10 +350,13 @@ export class PineForest {
       // level shelf), faded once a cluster spans under ~3 px
       const clusterPx = cardPx.div(PINES.clusters);
       const clusterK = saturate(clusterPx.div(3).sub(1));
-      const bough = vnoise2(vCard.mul(vec2(PINES.clusters * 0.8, PINES.clusters * 1.3)).add(vSeed.mul(53.1)))
-        .mul(0.65).add(vnoise2(vCard.mul(vec2(PINES.clusters * 1.9, PINES.clusters * 2.6)).add(vSeed.mul(17.7).add(4.1))).mul(0.35));
-      const depthK = mix(float(1.4), float(0.8), smoothstep(0.2, 0.7, vHeight));
-      const shelf = mix(float(1), mix(float(1).sub(depthK.mul(PINES.clusterDepth)), float(1 + PINES.clusterDepth * 0.5), smoothstep(0.3, 0.7, bough)), clusterK);
+      const shelf: N = float(1).toVar();
+      If(clusterK.greaterThan(0.01), () => {
+        const bough = vnoise2(vCard.mul(vec2(PINES.clusters * 0.8, PINES.clusters * 1.3)).add(vSeed.mul(53.1)))
+          .mul(0.65).add(vnoise2(vCard.mul(vec2(PINES.clusters * 1.9, PINES.clusters * 2.6)).add(vSeed.mul(17.7).add(4.1))).mul(0.35));
+        const depthK = mix(float(1.4), float(0.8), smoothstep(0.2, 0.7, vHeight));
+        shelf.assign(mix(float(1), mix(float(1).sub(depthK.mul(PINES.clusterDepth)), float(1 + PINES.clusterDepth * 0.5), smoothstep(0.3, 0.7, bough)), clusterK));
+      });
       // per copse: older stands darker and bluer, young growth yellower
       const v = vSeed.sub(0.5).mul(PINES.vary * 2);
       const tint = vec3(float(1).add(v.mul(0.6)), float(1).add(v.mul(0.25)), float(1).sub(v.mul(0.5)));

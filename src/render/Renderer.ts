@@ -173,7 +173,7 @@ export class GameView {
     this.trail = new TrailMap(1024);
     this.meadowCache = new MeadowCache();
     const sh = { terrain: this.terrainGPU, dyn: this.dyn, trail: this.trail, cache: this.meadowCache };
-    this.terrain = new Terrain(sh);
+    this.terrain = new Terrain(sh, this.highFidelity);
     const hasFirstInstance = this.isWebGPU && this.renderer.hasFeature('indirect-first-instance');
     this.meadow = new Meadow(sh, hasFirstInstance, this.densityScale, this.msaa);
     this.shells = new GrassShells(sh, this.msaa);
@@ -182,9 +182,9 @@ export class GameView {
     this.fortress = new Fortress(models, stoneCtx);
     this.fortress.moss.windowScale = this.isIntegratedGPU ? 0.65 : (this.msaa < 4 ? 0.6 : 1);
     this.citadel = new Citadel(models.citadel, stoneCtx);
-    this.mountains = new Mountains(models.mountains);
+    this.mountains = new Mountains(models.mountains, this.highFidelity);
     this.pineAssets = pines;
-    this.pines = new PineForest(pines, this.terrainGPU);
+    this.pines = new PineForest(pines, this.terrainGPU, this.highFidelity);
     this.rider = new RiderView(models.rider, this.dyn);
     this.cape = new CapeView(this.dyn);
     this.birds = new Birds(300);
@@ -211,7 +211,7 @@ export class GameView {
     this.terrainGPU.dispose();
     this.terrainGPU = new TerrainGPU(course.hf);
     const sh = { terrain: this.terrainGPU, dyn: this.dyn, trail: this.trail, cache: this.meadowCache };
-    this.terrain = new Terrain(sh);
+    this.terrain = new Terrain(sh, this.highFidelity);
     const hasFirstInstance = this.isWebGPU && this.renderer.hasFeature('indirect-first-instance');
     this.meadow = new Meadow(sh, hasFirstInstance, this.densityScale, this.msaa);
     this.shells = new GrassShells(sh, this.msaa);
