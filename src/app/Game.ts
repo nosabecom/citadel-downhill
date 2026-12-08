@@ -234,8 +234,8 @@ export class Game {
       this.view.setRenderScale(0.7);
     } else if (this.view.isIntegratedGPU) {
       // Mobile/integrated tile GPUs (e.g. Qualcomm Adreno X1-85 on 2880x1920 @ 200% DPI):
-      // Stay inside on-chip GMEM (~<=2.75M px at 1x MSAA + FXAA 3.11 + FidelityFX CAS) for razor-sharp QHD+ visuals & high FPS.
-      const intCap = Math.min(1.5, Math.sqrt(2_750_000 / Math.max(1, innerWidth * innerHeight)));
+      // Stay inside the ~1.95M px (~1850x1050) on-chip GMEM sweet spot at 1x MSAA + FXAA 3.11 + FidelityFX CAS for razor-sharp visuals & smooth FPS.
+      const intCap = Math.min(1.35, Math.sqrt(1_950_000 / Math.max(1, innerWidth * innerHeight)));
       this.view.setBaseDpr(Math.max(1, Math.min(Math.max(dpr, 1), intCap)));
       this.view.setDensityScale(0.55);
       this.view.setRenderScale(1);

@@ -443,7 +443,7 @@ export class Fortress {
       const lodParams: Partial<Record<AssetId, [number, number, number]>> = {
         wall: [0.75, 0.7, 0], wallB: [0.75, 0.7, 0], wallC: [0.75, 0.7, 0],
         turretL: [0.85, 0.7, 0], turretLB: [0.85, 0.7, 0], turretS: [0.75, 0.7, 0],
-        cliffA: [8.5, 0, 2], cliffB: [8.5, 0, 2], cliffButtress: [5.5, 0, 2], cliff: [5.5, 0, 0],
+        cliffA: [5.0, 0.75, 2], cliffB: [5.0, 0.75, 2], cliffButtress: [4.0, 0.75, 2], cliff: [4.5, 0.75, 0],
       };
       for (const [id, params] of Object.entries(lodParams) as [AssetId, [number, number, number]][]) {
         const prims = this.prims.get(id);
@@ -567,7 +567,7 @@ export class Fortress {
           fIdAttr.needsUpdate = true;
           fm.computeBoundingSphere();
           fm.computeBoundingBox();
-          if (b.cast && pr.casts) { fm.layers.disable(LAYER_CASTER); fm.layers.enable(LAYER_KIT); }
+          if (b.cast && pr.casts) { fm.layers.enable(LAYER_CASTER); fm.layers.enable(LAYER_KIT); }
           else { fm.layers.disable(LAYER_CASTER); fm.layers.disable(LAYER_KIT); }
         }
       }
@@ -671,8 +671,8 @@ export class Fortress {
 
   /**
    * Distance-cull & swap LOD1 on far fortress chunks for integrated/tile GPUs (e.g. Adreno X1-85):
-   * close chunks stay 100% full sculpted LOD0, while distant ramparts & cliffs (>155-180 m) use
-   * 6x-7x lighter silhouette-preserving LOD1 geometry to eliminate sub-pixel tile-binner stalls.
+   * close chunks stay 100% full sculpted LOD0, while distant ramparts (>155 m) & cliffs (>300 m) use
+   * silhouette-preserving LOD1 geometry to eliminate sub-pixel tile-binner stalls.
    */
   cullByDistance(camZ: number) {
     for (const c of this.chunkCache.values()) {
@@ -680,7 +680,7 @@ export class Fortress {
       const dz = Math.abs(cz - camZ);
       const a = c.asset;
       const maxD = a.startsWith('cliff') ? 1050 : (a.startsWith('wall') || a.startsWith('turret')) ? 680 : 600;
-      const lodD = a.startsWith('cliff') ? 180 : 155;
+      const lodD = a.startsWith('cliff') ? 300 : 155;
       const vis = dz <= maxD;
       const useFar = vis && Boolean(c.farMeshes) && dz > lodD;
       for (const m of c.meshes) {
@@ -691,6 +691,32 @@ export class Fortress {
           if (m.count > 0) m.visible = useFar;
         }
       }
+    }
+  }
+
+  private shadowSwap: { hi: InstancedMesh[]; lo: InstancedMesh[] }[] = [];
+
+  /**
+   * Temporarily swap visible LOD0 rampart/turret chunks to their 6x lighter silhouette-identical LOD1
+   * meshes during dynamic & wide shadow-map passes on integrated GPUs (cuts ~800k shadow tris/frame!).
+   */
+  setShadowLod(on: boolean) {
+    if (on) {
+      this.shadowSwap.length = 0;
+      for (const c of this.chunkCache.values()) {
+        if (!c.farMeshes) continue;
+        if (c.meshes.some((m) => m.visible)) {
+          for (const m of c.meshes) m.visible = false;
+          for (const m of c.farMeshes) if (m.count > 0) m.visible = true;
+          this.shadowSwap.push({ hi: c.meshes, lo: c.farMeshes });
+        }
+      }
+    } else {
+      for (const s of this.shadowSwap) {
+        for (const m of s.lo) m.visible = false;
+        for (const m of s.hi) if (m.count > 0) m.visible = true;
+      }
+      this.shadowSwap.length = 0;
     }
   }
 

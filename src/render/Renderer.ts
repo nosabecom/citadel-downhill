@@ -151,10 +151,10 @@ export class GameView {
     }
     this.highFidelity = this.msaa >= 4;
     this.densityScale = opts.densityScale ?? (this.isIntegratedGPU ? 0.55 : 1);
-    const dynSize = this.highFidelity ? SHADOW.dynamicSize : 2048;
+    const dynSize = this.highFidelity ? SHADOW.dynamicSize : 1536;
     // Citadel shadow is baked once at boot (0 ms/frame runtime cost) -> crisp 4K architectural shadows on every GPU
     const citSize = SHADOW.citadelSize;
-    const wideSize = this.highFidelity ? SHADOW.wideSize : 2048;
+    const wideSize = this.highFidelity ? SHADOW.wideSize : 1536;
     this.dyn = new SunMap(dynSize, SHADOW.dynamicWidth, SHADOW.dynamicDepth, LAYER_CASTER);
     // Scale near contact biases with texel density (4096 -> 1.75 cm/texel cuts peter-panning in half)
     const dynScale = SHADOW.dynamicSize / dynSize;
@@ -271,7 +271,9 @@ export class GameView {
     const z = cam.z - SHADOW.wideAhead;
     this.tmpWideCenter.set(this.course.wallX(z) + WALL_THICK / 2, this.course.wallBase(z) + MERLON_H * 0.5, z);
     this.wide.fit(this.tmpWideCenter, SHADOW.wideDepth);
+    if (!this.highFidelity) this.fortress.setShadowLod(true);
     this.wide.render(this.renderer, this.scene, this.casterMat, this.casterCam);
+    if (!this.highFidelity) this.fortress.setShadowLod(false);
     this.wideAt.copy(cam);
     this.wideBuild = this.fortress.builds;
     this.wideRenders++;
@@ -305,8 +307,8 @@ export class GameView {
 
   resize() {
     const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
-    // Keep integrated tile GPUs (Adreno X1-85) inside on-chip GMEM even if window resizes to fullscreen
-    const maxPxScale = this.isIntegratedGPU && this.msaa < 4 ? Math.sqrt(2_750_000 / Math.max(1, w * h)) : Infinity;
+    // Keep integrated tile GPUs (Adreno X1-85) inside their optimal ~1.95M px GMEM sweet spot even in fullscreen
+    const maxPxScale = this.isIntegratedGPU && this.msaa < 4 ? Math.sqrt(1_950_000 / Math.max(1, w * h)) : Infinity;
     const maxScale = Math.min(this.maxTexDim / w, this.maxTexDim / h, maxPxScale);
     const eff = Math.max(0.5, Math.min(this.baseDpr * this.renderScale, maxScale));
     this.renderer.setPixelRatio(eff);
@@ -448,7 +450,9 @@ export class GameView {
     const fKey = p.frozen ? `${snap.x.toFixed(2)},${snap.y.toFixed(2)},${snap.z.toFixed(2)},${snap.heading.toFixed(3)}` : '';
     if (!p.frozen || fKey !== this.dynFrozenKey) {
       this.dyn.fit(center, SHADOW.dynamicDepth);
+      if (!this.highFidelity) this.fortress.setShadowLod(true);
       this.dyn.render(this.renderer, this.scene, this.casterMat, this.casterCam);
+      if (!this.highFidelity) this.fortress.setShadowLod(false);
       this.dynFrozenKey = fKey;
     }
     this.updateWide(cam.position);
