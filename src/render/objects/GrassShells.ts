@@ -165,9 +165,9 @@ export class GrassShells {
 
     this.computeNode = this.vertexKernel(sh, bIn, b0, b1, b2, b3).compute(Nv);
     // Full volumetric 8/6/4 shell stacks at 4x MSAA (zero strata stepping at grazing angles);
-    // lush 3/2/2 matched-optical-depth stacks at 1x MSAA (Beer-Lambert extinct scales automatically).
+    // fast 2/2/2 matched-optical-depth stacks at 1x MSAA (Beer-Lambert extinct scales automatically).
     const useDither = msaa < 4;
-    const nearLayers = useDither ? 3 : MEADOW.shellLayers;
+    const nearLayers = useDither ? 2 : MEADOW.shellLayers;
     const midLayers = useDither ? 2 : Math.max(4, Math.round(MEADOW.shellLayers * 0.75));
     const farLayers = useDither ? 2 : Math.max(3, Math.round(MEADOW.shellLayers * 0.5));
     const matInner = this.material(sh, b0, b1, b2, b3, nearLayers, 0, false, useDither);

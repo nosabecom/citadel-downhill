@@ -150,11 +150,11 @@ export class GameView {
       this.msaa = this.isIntegratedGPU ? 1 : POST.msaa;
     }
     this.highFidelity = this.msaa >= 4;
-    this.densityScale = opts.densityScale ?? (this.isIntegratedGPU ? 0.55 : 1);
-    const dynSize = this.highFidelity ? SHADOW.dynamicSize : 1536;
-    // Citadel shadow is baked once at boot (0 ms/frame runtime cost) -> crisp 4K architectural shadows on every GPU
-    const citSize = SHADOW.citadelSize;
-    const wideSize = this.highFidelity ? SHADOW.wideSize : 1536;
+    this.densityScale = opts.densityScale ?? (this.isIntegratedGPU ? 0.42 : 1);
+    // Keep unified-RAM shadow footprint lean on integrated GPUs (saves ~116 MB VRAM vs 4096 R32F+depth)
+    const dynSize = this.highFidelity ? SHADOW.dynamicSize : 1024;
+    const citSize = this.highFidelity ? SHADOW.citadelSize : 2048;
+    const wideSize = this.highFidelity ? SHADOW.wideSize : 1024;
     this.dyn = new SunMap(dynSize, SHADOW.dynamicWidth, SHADOW.dynamicDepth, LAYER_CASTER);
     // Scale near contact biases with texel density (4096 -> 1.75 cm/texel cuts peter-panning in half)
     const dynScale = SHADOW.dynamicSize / dynSize;
@@ -170,7 +170,7 @@ export class GameView {
     this.course = course;
     this.syncWallCurve(course);
     this.terrainGPU = new TerrainGPU(course.hf);
-    this.trail = new TrailMap(1024);
+    this.trail = new TrailMap(this.highFidelity ? 1024 : 512);
     this.meadowCache = new MeadowCache();
     const sh = { terrain: this.terrainGPU, dyn: this.dyn, trail: this.trail, cache: this.meadowCache };
     this.terrain = new Terrain(sh, this.highFidelity);
@@ -180,7 +180,7 @@ export class GameView {
     this.meadow.group.add(this.shells.group);
     const stoneCtx = { dyn: this.dyn, cit: this.cit, wide: this.wide, highFidelity: this.highFidelity };
     this.fortress = new Fortress(models, stoneCtx);
-    this.fortress.moss.windowScale = this.isIntegratedGPU ? 0.65 : (this.msaa < 4 ? 0.6 : 1);
+    this.fortress.moss.windowScale = this.isIntegratedGPU ? 0.45 : (this.msaa < 4 ? 0.6 : 1);
     this.citadel = new Citadel(models.citadel, stoneCtx);
     this.mountains = new Mountains(models.mountains, this.highFidelity);
     this.pineAssets = pines;
@@ -255,7 +255,8 @@ export class GameView {
 
   private updateWide(cam: Vector3) {
     const dx = cam.x - this.wideAt.x, dz = cam.z - this.wideAt.z;
-    const moved = !Number.isFinite(this.wideAt.x) || dx * dx + dz * dz >= SHADOW.wideStep * SHADOW.wideStep;
+    const step = this.highFidelity ? SHADOW.wideStep : Math.max(SHADOW.wideStep, 48);
+    const moved = !Number.isFinite(this.wideAt.x) || dx * dx + dz * dz >= step * step;
     if (!moved) {
       if (this.wideBuild === this.fortress.builds) return;
       // Only force a wide redraw when streamed/pruned chunks overlap the wide shadow frustum
@@ -307,8 +308,8 @@ export class GameView {
 
   resize() {
     const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
-    // Keep integrated tile GPUs (Adreno X1-85) inside their optimal ~1.95M px GMEM sweet spot even in fullscreen
-    const maxPxScale = this.isIntegratedGPU && this.msaa < 4 ? Math.sqrt(1_950_000 / Math.max(1, w * h)) : Infinity;
+    // Keep integrated tile GPUs (Adreno X1-85) inside ~1.40M px so 60 FPS stays locked even with many browser tabs
+    const maxPxScale = this.isIntegratedGPU && this.msaa < 4 ? Math.sqrt(1_400_000 / Math.max(1, w * h)) : Infinity;
     const maxScale = Math.min(this.maxTexDim / w, this.maxTexDim / h, maxPxScale);
     const eff = Math.max(0.5, Math.min(this.baseDpr * this.renderScale, maxScale));
     this.renderer.setPixelRatio(eff);
@@ -426,7 +427,8 @@ export class GameView {
     this.terrainGPU.sync(this.renderer);
     this.fortress.moss.setEye(cam.position);
     this.fortress.sync(this.course);
-    if (this.isIntegratedGPU || this.msaa < 4) this.fortress.cullByDistance(cam.position.z);
+    cam.getWorldDirection(this.tmpCamFwd);
+    if (this.isIntegratedGPU || this.msaa < 4) this.fortress.cullByDistance(cam.position.z, this.tmpCamFwd.z);
     // Citadel shadow map translates exactly in Endless (Game.slideCitadelShadow); only rebake initially or after huge drift
     if (!this.citadelBaked || Math.abs(this.citadel.group.position.z - this.citadelBakeZ) > 20000) this.bakeCitadel();
     this.cit.matrix.value; // keep

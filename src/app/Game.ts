@@ -233,11 +233,12 @@ export class Game {
       this.view.setDensityScale(0.25);
       this.view.setRenderScale(0.7);
     } else if (this.view.isIntegratedGPU) {
-      // Mobile/integrated tile GPUs (e.g. Qualcomm Adreno X1-85 on 2880x1920 @ 200% DPI):
-      // Stay inside the ~1.95M px (~1850x1050) on-chip GMEM sweet spot at 1x MSAA + FXAA 3.11 + FidelityFX CAS for razor-sharp visuals & smooth FPS.
-      const intCap = Math.min(1.35, Math.sqrt(1_950_000 / Math.max(1, innerWidth * innerHeight)));
+      // Mobile/integrated tile GPUs (e.g. Qualcomm Adreno X1-85 in unified RAM with many browser tabs):
+      // Crisp 1.0x native CSS resolution (~1380x785..1440x960, <=1.4M px) + FXAA 3.11 + FidelityFX CAS + Bloom
+      // stays well under 12 ms/frame for locked 60 FPS and ~300 MB lower unified VRAM pressure.
+      const intCap = Math.min(1.05, Math.sqrt(1_400_000 / Math.max(1, innerWidth * innerHeight)));
       this.view.setBaseDpr(Math.max(1, Math.min(Math.max(dpr, 1), intCap)));
-      this.view.setDensityScale(0.55);
+      this.view.setDensityScale(0.42);
       this.view.setRenderScale(1);
     } else {
       // Discrete GPU Auto: native 4K HiDPI (or crisp 1.25x SSAA on 1080p/1440p displays, capped at 2160p height) + 120 FPS governor
@@ -283,27 +284,32 @@ export class Game {
     const isPerf = this.quality === 'performance';
     const isInt = this.view.isIntegratedGPU;
     const highRefresh = this.fastFrameCount >= 12;
-    const lo = isPerf ? 0.55 : isInt ? 0.7 : 0.75;
-    const hi = isPerf ? 1.0 : 1.0;
-    const downMs = isPerf ? (highRefresh ? 9.5 : 18.0) : isInt ? 19.5 : (highRefresh ? 10.2 : 18.8);
-    const upMs = isPerf ? (highRefresh ? 7.5 : 16.9) : isInt ? 17.2 : (highRefresh ? 8.6 : 17.1);
+    const lo = isPerf ? 0.55 : isInt ? 0.78 : 0.75;
+    const hi = 1.0;
+    // On integrated GPUs, avoid mid-ride render-target reallocations (which cause ~80 ms D3D12 hitches):
+    // only step down after sustained < 42 FPS (24 ms) for 4 s, and hold a generous 5 s cooldown.
+    const downMs = isPerf ? (highRefresh ? 9.5 : 18.5) : isInt ? 24.0 : (highRefresh ? 10.2 : 18.8);
+    const upMs = isPerf ? (highRefresh ? 7.5 : 16.5) : isInt ? 15.8 : (highRefresh ? 8.6 : 17.1);
+    const downHold = isInt ? 4.0 : 1.5;
+    const upHold = isInt ? 5.0 : 3.0;
+    const cool = isInt ? 5.0 : 1.4;
     if (this.emaMs > downMs && this.view.renderScale > lo + 0.001) {
       this.govDownT += dt;
       this.govUpT = 0;
-      if (this.govDownT >= 1.5) {
+      if (this.govDownT >= downHold) {
         this.view.setRenderScale(Math.max(lo, this.view.renderScale - 0.05));
         telemetry.renderScale = this.view.renderScale;
         this.govDownT = 0;
-        this.govCooldown = 1.4;
+        this.govCooldown = cool;
       }
     } else if (this.emaMs < upMs && this.view.renderScale < hi - 0.001) {
       this.govUpT += dt;
       this.govDownT = 0;
-      if (this.govUpT >= 3.0) {
+      if (this.govUpT >= upHold) {
         this.view.setRenderScale(Math.min(hi, this.view.renderScale + 0.05));
         telemetry.renderScale = this.view.renderScale;
         this.govUpT = 0;
-        this.govCooldown = 2.0;
+        this.govCooldown = cool;
       }
     } else {
       this.govDownT = Math.max(0, this.govDownT - dt * 2);

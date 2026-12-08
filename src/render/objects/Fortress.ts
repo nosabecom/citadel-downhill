@@ -674,14 +674,16 @@ export class Fortress {
    * close chunks stay 100% full sculpted LOD0, while distant ramparts (>155 m) & cliffs (>300 m) use
    * silhouette-preserving LOD1 geometry to eliminate sub-pixel tile-binner stalls.
    */
-  cullByDistance(camZ: number) {
+  cullByDistance(camZ: number, camFwdZ = 0) {
+    const lookingDownCourse = camFwdZ < -0.25;
     for (const c of this.chunkCache.values()) {
       const cz = (c.chunk + 0.5) * CHUNK_Z;
       const dz = Math.abs(cz - camZ);
       const a = c.asset;
-      const maxD = a.startsWith('cliff') ? 1050 : (a.startsWith('wall') || a.startsWith('turret')) ? 680 : 600;
-      const lodD = a.startsWith('cliff') ? 300 : 155;
-      const vis = dz <= maxD;
+      const maxD = a.startsWith('cliff') ? 900 : (a.startsWith('wall') || a.startsWith('turret')) ? 560 : 520;
+      const lodD = a.startsWith('cliff') ? 260 : 140;
+      const behind = lookingDownCourse && cz > camZ + 220;
+      const vis = !behind && dz <= maxD;
       const useFar = vis && Boolean(c.farMeshes) && dz > lodD;
       for (const m of c.meshes) {
         if (m.count > 0) m.visible = vis && !useFar;

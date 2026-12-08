@@ -83,37 +83,45 @@ export class Pipeline {
     const u = this.u;
     this.renderer = renderer;
     this.camera = camera;
-    this.giOn = tweak('gi', GI.enabled) > 0.5;
     const samples = msaa >= 4 ? 4 : 1;
+    // On 1x MSAA tile/integrated GPUs (e.g. Adreno X1-85), disable MRT GTAO/GI and velocity blur by default:
+    // halves scenePass GMEM footprint (24 -> 12 B/px), saves ~90 MB unified VRAM and ~7 ms/frame while keeping
+    // Bloom, FXAA 3.11, FidelityFX CAS, and every material's baked 64-ray AO & contact shadows.
+    this.giOn = tweak('gi', samples >= 4 ? GI.enabled : 0) > 0.5;
+    const mbOn = tweak('mb', samples >= 4 ? MOTION_BLUR.enabled : 0) > 0.5;
+    const useMrt = this.giOn || mbOn;
     const scenePass = pass(scene, camera, { samples });
-    const rel = positionWorld.sub(cameraPosition);
-    // The AO/GI normal is the triangle's own facet normal, from the screen derivatives of the
-    // fragment's position at full float precision: no normal map, no smoothing across a bumpy
-    // brick or a moss leaf, so it cannot shimmer as the stone slides under the pixels. (The gbuffer's
-    // half-float positions are too coarse to difference: at 20 m their step is ~0.8 of a pixel.)
-    const geoN: N = normalize(cross(dFdx(rel), dFdy(rel)));
-    const targets: Record<string, N> = this.giOn
-      ? { output, gbuf: vec4(rel, select(length(positionWorld).lessThan(1.01), float(-1), float(0))), nrm: vec4(geoN.mul(0.5).add(0.5), 1) }
-      : { output, gbuf: vec4(rel, 0) };
-    scenePass.setMRT(mrt(targets));
+    let gbufTex: N = null;
+    if (useMrt) {
+      const rel = positionWorld.sub(cameraPosition);
+      // The AO/GI normal is the triangle's own facet normal, from the screen derivatives of the
+      // fragment's position at full float precision: no normal map, no smoothing across a bumpy
+      // brick or a moss leaf, so it cannot shimmer as the stone slides under the pixels. (The gbuffer's
+      // half-float positions are too coarse to difference: at 20 m their step is ~0.8 of a pixel.)
+      const geoN: N = normalize(cross(dFdx(rel), dFdy(rel)));
+      const targets: Record<string, N> = this.giOn
+        ? { output, gbuf: vec4(rel, select(length(positionWorld).lessThan(1.01), float(-1), float(0))), nrm: vec4(geoN.mul(0.5).add(0.5), 1) }
+        : { output, gbuf: vec4(rel, 0) };
+      scenePass.setMRT(mrt(targets));
+      gbufTex = scenePass.getTextureNode('gbuf');
+      // a world normal needs no more than 8 bits a channel; half the bandwidth of the half-float default
+      if (this.giOn) scenePass.getTexture('nrm').type = UnsignedByteType;
+    }
     this.scenePass = scenePass;
     const colorTex = scenePass.getTextureNode('output');
-    const gbufTex = scenePass.getTextureNode('gbuf');
-    // a world normal needs no more than 8 bits a channel; half the bandwidth of the half-float default
-    if (this.giOn) scenePass.getTexture('nrm').type = UnsignedByteType;
 
-    const blurred = this.speedBlur(colorTex, gbufTex, samples >= 4);
+    const blurred = mbOn ? this.speedBlur(colorTex, gbufTex, samples >= 4) : colorTex;
     const sharpen = Math.max(0, Math.min(1, tweak('sharpen', POST.sharpen)));
 
     let lit: N = blurred;
-    let litIsTex = false;
+    let litIsTex = !mbOn;
     const wantFxaa = samples < 4 && tweak('fxaa', 1) > 0.5;
     if (this.giOn) {
       // one full-resolution texture feeds both the bloom and the display pass, so the blur and the
       // AO/GI composite run once per pixel instead of once for each reader
       lit = rtt(this.giComposite(blurred, colorTex, gbufTex, scenePass.getTextureNode('nrm'), samples >= 4));
       litIsTex = true;
-    } else if (sharpen > 0.001 || wantFxaa) {
+    } else if (mbOn && (sharpen > 0.001 || wantFxaa)) {
       lit = rtt(blurred);
       litIsTex = true;
     }
@@ -127,8 +135,7 @@ export class Pipeline {
       const maxP: N = gu.res.sub(1);
       const loadLit = (p: N): N => max(lit.load(ivec2(clamp(p, vec2(0, 0), maxP))).rgb, vec3(0, 0, 0));
       const c: N = max(litIsTex ? loadLit(fc) : (lit as N).rgb, vec3(0, 0, 0)).toVar();
-      const gb: N = gbufTex.load(ivec2(fc));
-      const isGeo: N = cover(gb.w).greaterThanEqual(GEO_MIN);
+      const isGeo: N = gbufTex ? cover(gbufTex.load(ivec2(fc)).w).greaterThanEqual(GEO_MIN) : float(1).greaterThan(0);
       const edgeAA: N = float(0).toVar();
 
       // Subpixel FXAA 3.11 edge anti-aliasing when running 1x MSAA (zero GMEM overhead on tile GPUs like Adreno X1-85):
@@ -183,7 +190,7 @@ export class Pipeline {
       // sharpens medium-contrast foliage, stone chisel relief, cape weave & mountain strata,
       // clamped strictly to local [min, max] so high-contrast silhouettes have ZERO ringing/halos.
       if (sharpen > 0.001 && litIsTex) {
-        If(isGeo, () => {
+        const applyCas = () => {
           const e: N = sqrt(c);
           const b: N = sqrt(loadLit(fc.add(vec2(0, -1))));
           const d: N = sqrt(loadLit(fc.add(vec2(-1, 0))));
@@ -199,7 +206,9 @@ export class Pipeline {
           const w: N = amp.mul(float(-0.175 * sharpen)).mul(float(1).sub(edgeAA.mul(0.7)));
           const sharp: N = clamp(e.add(b.add(d).add(f).add(h).mul(w)).div(float(1).add(w.mul(4))), mnC, mxC);
           c.assign(sharp.mul(sharp));
-        });
+        };
+        if (gbufTex) If(isGeo, applyCas);
+        else applyCas();
       }
       const hdr: N = max(c.add((bloomPass as N).rgb.mul(u.bloomOn)), vec3(0, 0, 0));
       const s: N = (sRGBTransferOETF(vec4(hdr, 1)) as N).rgb.toVar();

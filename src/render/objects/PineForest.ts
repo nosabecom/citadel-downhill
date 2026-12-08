@@ -173,7 +173,7 @@ export class PineForest {
       assets.geometry.needsUpdate = true;
     }
     const { data } = assets;
-    const inst = scatter(PINES.count);
+    const inst = scatter(highFidelity ? PINES.count : Math.round(PINES.count * 0.55));
     this.copses = inst.length / 4;
     const geo = stripGeometry(data);
     geo.setAttribute('copse', new InstancedBufferAttribute(inst, 4));

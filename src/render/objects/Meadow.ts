@@ -193,8 +193,8 @@ export class Meadow {
 
       // Non-zero firstInstance in drawIndexedIndirect requires WebGPU's optional 'indirect-first-instance' feature.
       const hasLod = hasFirstInstance && L.kind !== 'flower' && L.lodDist !== undefined && L.farSegs !== undefined;
-      const layerCapScale = L.kind === 'flower' ? 1 : L.kind === 'hero' ? Math.max(0.9, densityScale) : Math.max(0.55, densityScale);
-      const capScale = Math.min(1.2, Math.max(0.35, s * layerCapScale));
+      const layerCapScale = L.kind === 'flower' ? 1 : L.kind === 'hero' ? Math.max(0.45, densityScale * 0.85) : Math.max(0.38, densityScale);
+      const capScale = Math.min(1.2, Math.max(0.32, s * layerCapScale));
       const nearCap = hasLod ? Math.max(1024, Math.round((L.nearCap ?? L.cap) * capScale)) : Math.max(1024, Math.round(L.cap * capScale));
       const farCap = hasLod ? Math.max(1024, Math.round(L.cap * capScale)) : 0;
       const totalCap = hasLod ? nearCap + farCap : nearCap;
@@ -999,9 +999,9 @@ export class Meadow {
           : k === 'flower'
             ? 1
             : k === 'hero'
-              ? Math.max(0.42, this.densityScale * 0.82)
+              ? Math.max(0.32, this.densityScale * 0.72)
               : k === 'far' || k === 'ridge'
-                ? Math.max(0.22, this.densityScale * 0.62)
+                ? Math.max(0.2, this.densityScale * 0.58)
                 : this.densityScale;
         const dx = layerScale < 0.999 ? Math.max(1, Math.ceil(ly.dispatchX * layerScale)) : ly.dispatchX;
         renderer.compute(ly.compute, [dx, ly.activeTiles, 1]);

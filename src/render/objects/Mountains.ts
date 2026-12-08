@@ -205,8 +205,11 @@ export class Mountains {
   private base = new Matrix4();
   private far = new Matrix4();
 
+  private backCount = ALPINE.back.length;
+
   constructor(gltf: GLTF | undefined, highFidelity = true) {
     this.group.name = 'Mountains';
+    this.backCount = highFidelity ? ALPINE.back.length : Math.min(1, ALPINE.back.length);
     let src: Mesh | null = null;
     gltf?.scene.traverse((o) => { if (!src && (o as Mesh).isMesh) src = o as Mesh; });
     this.ok = !!src;
@@ -215,7 +218,7 @@ export class Mountains {
     const mat = (Array.isArray(s.material) ? s.material[0] : s.material) as Material;
     const t = mat as unknown as { map?: Texture | null; normalMap?: Texture | null; normalScale?: { x: number } };
     const geo = s.geometry as BufferGeometry;
-    const mesh = new InstancedMesh(geo, alpineMaterial(t.map ?? null, t.normalMap ?? null, (t.normalScale?.x ?? 1) * 0.6, highFidelity), 2 + ALPINE.back.length);
+    const mesh = new InstancedMesh(geo, alpineMaterial(t.map ?? null, t.normalMap ?? null, (t.normalScale?.x ?? 1) * 0.6, highFidelity), 2 + this.backCount);
     mesh.name = 'alpine_range';
     mesh.renderOrder = 1;
     mesh.frustumCulled = false;
@@ -251,11 +254,12 @@ export class Mountains {
     this.mesh.setMatrixAt(1, this.far);
     // the massifs behind: the same mesh again, broader, far taller and deeper into the air, each
     // seated on the valley's fall at its own station so its foot stays buried
-    ALPINE.back.forEach((b, i) => {
+    for (let i = 0; i < this.backCount; i++) {
+      const b = ALPINE.back[i];
       const m = new Matrix4().makeTranslation(ox - b.west, oy + dy + k * b.along - 30, oz + dz + b.along)
         .multiply(shear).multiply(new Matrix4().makeScale(b.scale[0], b.scale[1], b.scale[2]));
       this.mesh!.setMatrixAt(2 + i, m);
-    });
+    }
     this.mesh.instanceMatrix.needsUpdate = true;
   }
 }
