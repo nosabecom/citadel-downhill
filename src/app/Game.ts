@@ -142,11 +142,13 @@ export class Game {
     }
     telemetry.assetErrors = loaded.errors;
     this.view = new GameView(this.canvas);
-    const initOpts = this.shot || this.quality === 'ultra'
+    const initOpts = this.shot
       ? { msaa: 4, densityScale: 1 }
-      : this.quality === 'performance'
-        ? { msaa: 1, densityScale: 0.25 }
-        : {};
+      : this.quality === 'ultra'
+        ? { preferUltra: true }
+        : this.quality === 'performance'
+          ? { msaa: 1, densityScale: 0.25 }
+          : {};
     await this.view.init(course, this.models, pines, initOpts);
     // Release raw GLTF model handles immediately so V8/Chromium can reclaim boot memory (Helium Memory Saver)
     this.models = {};
@@ -199,7 +201,7 @@ export class Game {
     this.saveData.settings.quality = this.quality;
     writeSave(this.saveData);
     // Switching between 1x and 4x MSAA requires recreating the WebGPU scene pass cleanly
-    const wantMsaa = this.quality === 'ultra' ? 4 : this.quality === 'performance' ? 1 : (this.view?.isIntegratedGPU ? 1 : 4);
+    const wantMsaa = this.quality === 'performance' ? 1 : (this.view?.isIntegratedGPU ? 1 : 4);
     if (this.view && wantMsaa !== this.view.msaa) {
       location.reload();
       return;
@@ -220,28 +222,42 @@ export class Game {
     if (!this.view) return;
     const dpr = typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1;
     if (this.shot) {
+      this.view.setMaxPixels(Infinity);
       this.view.setBaseDpr(1);
       this.view.setDensityScale(1);
       this.view.setRenderScale(1);
     } else if (this.quality === 'ultra') {
-      // Flagship 5090 / 8K-class mode: native HiDPI + 1.5x minimum SSAA on 1x displays (up to 2.5x, clamped to maxTexDim)
-      this.view.setBaseDpr(Math.min(Math.max(dpr, 1.5), 2.5));
-      this.view.setDensityScale(1);
-      this.view.setRenderScale(1);
+      if (this.view.isIntegratedGPU) {
+        // Integrated GPU Ultra: crisp QHD+ (<=1.85M px) at 1x MSAA + FXAA 3.11 + FidelityFX CAS + lush 0.65 density (playable ~35-45 FPS instead of 6 FPS GMEM spill)
+        this.view.setMaxPixels(1_850_000);
+        const intUltraCap = Math.min(1.25, Math.sqrt(1_850_000 / Math.max(1, innerWidth * innerHeight)));
+        this.view.setBaseDpr(Math.max(1, Math.min(Math.max(dpr, 1), intUltraCap)));
+        this.view.setDensityScale(0.65);
+        this.view.setRenderScale(1);
+      } else {
+        // Flagship 5090 / 8K-class mode: native HiDPI + 1.5x minimum SSAA on 1x displays (up to 2.5x, clamped to maxTexDim)
+        this.view.setMaxPixels(Infinity);
+        this.view.setBaseDpr(Math.min(Math.max(dpr, 1.5), 2.5));
+        this.view.setDensityScale(1);
+        this.view.setRenderScale(1);
+      }
     } else if (this.quality === 'performance') {
+      this.view.setMaxPixels(this.view.isIntegratedGPU ? 1_000_000 : Infinity);
       this.view.setBaseDpr(1);
       this.view.setDensityScale(0.25);
-      this.view.setRenderScale(0.7);
+      this.view.setRenderScale(0.75);
     } else if (this.view.isIntegratedGPU) {
       // Mobile/integrated tile GPUs (e.g. Qualcomm Adreno X1-85 in unified RAM with many browser tabs):
       // Exact 1.0x CSS-pixel ratio (clean 2x2 integer scale on 200% DPI panels, <=1.25M px in fullscreen) +
-      // FXAA 3.11 + FidelityFX CAS + Bloom -> ~11-12 ms GPU with 5 ms headroom for locked 60 FPS with open tabs.
+      // FXAA 3.11 + FidelityFX CAS + Bloom -> ~11-15 ms GPU for locked 60 FPS with open tabs.
+      this.view.setMaxPixels(1_250_000);
       const intCap = Math.min(1.0, Math.sqrt(1_250_000 / Math.max(1, innerWidth * innerHeight)));
       this.view.setBaseDpr(Math.max(0.85, Math.min(Math.max(dpr, 1), intCap)));
       this.view.setDensityScale(0.42);
       this.view.setRenderScale(1);
     } else {
       // Discrete GPU Auto: native 4K HiDPI (or crisp 1.25x SSAA on 1080p/1440p displays, capped at 2160p height) + 120 FPS governor
+      this.view.setMaxPixels(Infinity);
       const cap4k = 2160 / Math.max(1, innerHeight);
       this.view.setBaseDpr(Math.max(1, Math.min(Math.max(dpr, 1.25), 2.0, cap4k)));
       this.view.setDensityScale(1);

@@ -101,6 +101,7 @@ export class GameView {
   drawW = 1920;
   drawH = 1080;
   private maxTexDim = 8192;
+  private maxPixels = Infinity;
   private densityScale = 1;
   private dynFrozenKey = '';
   private readonly hfHeight = (x: number, z: number) => this.course.hf.heightAt(x, z);
@@ -121,7 +122,7 @@ export class GameView {
     };
   }
 
-  async init(course: Course, models: Models, pines: PineAssets | null = null, opts: { msaa?: number; densityScale?: number } = {}) {
+  async init(course: Course, models: Models, pines: PineAssets | null = null, opts: { msaa?: number; densityScale?: number; preferUltra?: boolean } = {}) {
     await this.renderer.init();
     this.isWebGPU = !!(this.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
     const dev = (this.renderer.backend as unknown as { device?: GPUDevice & { adapterInfo?: GPUAdapterInfo } }).device;
@@ -146,11 +147,14 @@ export class GameView {
       this.msaa = msaaOverride;
     } else if (opts.msaa !== undefined) {
       this.msaa = opts.msaa;
+    } else if (opts.preferUltra) {
+      // Discrete GPUs get full 4x MSAA 8K-class showcase; integrated tile GPUs stay on 1x MSAA + FXAA/CAS so GMEM never overflows to 6 FPS
+      this.msaa = this.isIntegratedGPU ? 1 : 4;
     } else {
       this.msaa = this.isIntegratedGPU ? 1 : POST.msaa;
     }
     this.highFidelity = this.msaa >= 4;
-    this.densityScale = opts.densityScale ?? (this.isIntegratedGPU ? 0.42 : 1);
+    this.densityScale = opts.densityScale ?? (opts.preferUltra ? (this.isIntegratedGPU ? 0.65 : 1) : (this.isIntegratedGPU ? 0.42 : 1));
     // Keep unified-RAM shadow footprint lean on integrated GPUs (saves ~116 MB VRAM vs 4096 R32F+depth)
     const dynSize = this.highFidelity ? SHADOW.dynamicSize : 1024;
     const citSize = this.highFidelity ? SHADOW.citadelSize : 2048;
@@ -308,8 +312,7 @@ export class GameView {
 
   resize() {
     const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
-    // Keep integrated tile GPUs (Adreno X1-85) inside ~1.25M px so 60 FPS stays locked even in fullscreen with open tabs
-    const maxPxScale = this.isIntegratedGPU && this.msaa < 4 ? Math.sqrt(1_250_000 / Math.max(1, w * h)) : Infinity;
+    const maxPxScale = Number.isFinite(this.maxPixels) ? Math.sqrt(this.maxPixels / Math.max(1, w * h)) : Infinity;
     const maxScale = Math.min(this.maxTexDim / w, this.maxTexDim / h, maxPxScale);
     const eff = Math.max(0.5, Math.min(this.baseDpr * this.renderScale, maxScale));
     this.renderer.setPixelRatio(eff);
@@ -319,6 +322,13 @@ export class GameView {
     this.director.cam.aspect = w / h;
     this.director.cam.updateProjectionMatrix();
     this.pipeline.u.aspect.value = w / h;
+  }
+
+  /** Cap total drawing-buffer pixels (e.g. 1.25M px on integrated tile GPUs to keep GMEM fast even in fullscreen). */
+  setMaxPixels(px: number) {
+    if (this.maxPixels === px) return;
+    this.maxPixels = px;
+    this.resize();
   }
 
   /** Set the base HiDPI / supersampling pixel ratio (0.85..2.5); clamped safely to WebGPU maxTextureDimension2D. */
